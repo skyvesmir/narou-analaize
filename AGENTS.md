@@ -1,0 +1,42 @@
+# narou-analaize プロジェクトメモ
+
+「小説家になろう」アクセス解析ツールの開発リポジトリ。現状はREADMEのみ、設計フェーズ。
+
+## 下調べ結果（2026-08-25時点、実API検証済み）
+
+### データソース
+1. **なろう小説API** `https://api.syosetu.com/novelapi/api/`
+   - 作品メタデータ全部（タイトル/ジャンル/キーワード/文字数/掲載話数/初回・最終掲載日等）
+   - ポイント系: global_point, daily/weekly/monthly/quarterly/yearly_point
+   - 反応系: fav_novel_cnt(ブックマーク), impression_cnt(感想), review_cnt(レビュー)
+   - `opt=weekly` で weekly_unique（週間ユニークユーザー、火曜早朝更新）
+   - out=json&of=t-n-gp... で項目絞り。lim最大500/st最大2000でページング。全作品数約124万件
+   - 認証不要・R18は対象外・反映遅延5分〜最大2時間・キャッシュ2週間以内更新推奨（公式注意事項）
+2. **ランキングAPI** `https://api.syosetu.com/rank/rankget/`（※rankapi/ではなくrankget/が正）
+   - `rtype=YYYYMMDD-d|w|m|q`。日間=毎日4-7時に作成されたスナップショットのみ、週間=火曜日のみ、月間/四半期=1日のみ。順位1-300＋pt。
+   - 2013-05-01以降の履歴あり。動作確認済み（20250822-d 等）
+3. **KASASAGI（アクセス解析）** `https://kasasagi.hinaproject.com/access/{top|chapter|day|month}/ncode/{ncode}/`
+   - **ログイン不要で他者作品も閲覧可能**（n2267be=Re:ゼロで実検証済み）
+   - top: 本日/昨日の時間別PV（合計/APP/SP/PC）
+   - chapter: 日付指定でエピソード別PV・ユニーク（並び替え可）、目次ページ分は含まれない
+   - day: 月ごとの日別PV（PC/SP/APP内訳）。dayページに過去全月へのリンクあり
+   - month: 年ごとの月別PV＋前年比
+   - ユニークアクセスは2日遅れ反映。公式APIなし＝HTML解析必須。robots.txtは404HTMLを返す（明示的拒否なし）
+
+### PoC検証済み（poc/kasasagi_poc.py）
+- chapter ページ: エピソード別PVを500件パース成功（ep番号→PV。デフォルトは直近集計日・エピソード降順500件表示）
+- day ページ: `?month=YYYYMM` GET パラメータで任意月の日別PV（合計/APP/SP/PC）取得可能。41行パース成功
+- 行のテキスト形式: `08/01(土) 37,365&nbsp;人 400 25,542 11,423`（合計/APP/SP/PC）
+- ユニークアクセスも同ページに併記（2日遅れ）。月サマリ（合計・前月比・日別平均）も取得可
+- 注意: PVテーブルとユニークテーブルが同形式のため、パース時は「ページビュー」セクションか「ユニークアクセス」セクションかを分離すること
+
+### 既存ツール
+- NAROU CHART（narouchart.app）: ランキング可視化サービス
+- karupoimou氏: 全作品一括取得スクリプト（約90分/全件）
+- 猫山知紀氏(note): KASASAGI部分別データを引っ張る個人用累計集計ツール
+- deflis/node-narou（TSラッパー）、narou4py等のPythonラッパー
+
+### 制約・リスク
+- KASASAGIは非公式スクレイピングになるため、適切な間隔・UA識別・負荷配慮が必要。公開サービス化する場合は運営(HinaProject)へ確認が望ましい
+- 小説APIのst上限2000×lim500で全件取得にはページング設計が必要
+- PVの時系列「生値」はKASASAGI側に永続しない前提で、日次バッチでの蓄積設計が基本
