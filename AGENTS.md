@@ -1,6 +1,28 @@
 # narou-analaize プロジェクトメモ
 
-「小説家になろう」アクセス解析ツールの開発リポジトリ。現状はREADMEのみ、設計フェーズ。
+「小説家になろう」アクセス解析ツールの開発リポジトリ。
+
+## 使い方（実装済み）
+```bash
+pip install fastapi "uvicorn[standard]" requests jinja2 python-multipart
+uvicorn narou_analaize.server:app --port 8310   # → http://127.0.0.1:8310
+```
+- DBは `~/.narou-analaize/data.db`（環境変数 `NAROU_ANALAIZE_DB` で変更可）
+- テスト: `python3 -m pytest tests/ -q`（フィクスチャベース、ネットワーク不要）
+
+## アーキテクチャ（v0.1 実装済み）
+- `narou_analaize/narou_api.py`: 公式APIクライアント（小説API・ランキングAPI、429リトライ付き）
+- `narou_analaize/kasasagi.py`: KASASAGIスクレイパー（2秒間隔レート制限、UA識別付き）
+- `narou_analaize/db.py`: SQLite蓄積層（novels/registry/episode_snapshots/daily_access/hourly_stats/update_events）
+- `narou_analaize/collector.py`: 収集パイプライン（1作品失敗でも続行、更新イベント自動検知）
+- `narou_analaize/analytics.py`: 更新反応分析／離脱カーブ／ファン化率／投稿時間推奨
+- `narou_analaize/server.py`: FastAPIダッシュボード（/, /register, /novel/{ncode}, /collect, /api/novel/{ncode}）
+- `web/templates/`: Jinja2テンプレート＋Chart.js
+
+## 既知の設計上の注意
+- KASASAGIのエピソード別PVは「その日に読まれた回数」（累積ではない）。離脱カーブの精度は日次収集の蓄積量に依存
+- 更新反応分析は collector が general_lastup 変化を検知して初めて update_events に乗る（2回目の収集から有効）
+- 投稿時間推奨は hourly_stats の蓄積が必要（現状はtopページ時間別の保存ルーチン未実装＝Phase 4候補）
 
 ## 下調べ結果（2026-08-25時点、実API検証済み）
 
