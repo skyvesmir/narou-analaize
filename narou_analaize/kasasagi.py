@@ -2,7 +2,9 @@
 
 ページ構造（2026-08検証済み）:
 - /access/chapter/ncode/{ncode}/ : エピソード別。date=YYYY-MM-DD, sort=0..3,
-  pv=N（1ページ500話のNページ目）。PVテーブル(単位 PV)とユニークテーブル(単位 人)が同梱。
+  pv=N（Nページ目、1ページ500話・上限なし）。PVテーブル(単位 PV)とユニークテーブル(単位 人)が同梱。
+  ※sort=1(エピソード昇順)推奨。無指定/sort=0は降順。JS埋め込みチャートデータは上位3000話打ち切りだが
+  liリスト側は全話分ページングされる（32425話の作品で全件取得実証済み）。
 - /access/day/ncode/{ncode}/?month=YYYYMM : 日別。行は「合計/APP/SP/PC」。
   こちらも PV セクション(PV)とユニークセクション(人)が同梱。
 """
@@ -120,17 +122,21 @@ def parse_daily(html: str, year: int, month: int) -> list[DailyAccess]:
     return [by_date[d] for d in sorted(by_date)]
 
 
-def fetch_chapter(ncode: str, date: str | None = None, max_pages: int = 10) -> ChapterAccess:
+def fetch_chapter(ncode: str, date: str | None = None, max_pages: int | None = None) -> ChapterAccess:
     """エピソード別アクセスを取得する。date は 'YYYY-MM-DD'。
 
-    KASASAGIは1ページ500話。pv=N パラメータで続きを取得する。
+    KASASAGIは1ページ500話で、pv=N パラメータ（N=2ページ目以降）でページングする。
+    max_pages=None の場合は空ページまで自動的に全ページ取得する。
     """
-    query = "?sort=0"
+    query = "?sort=1"  # エピソード昇順固定（無指定は降順のため）
     if date:
         query += f"&date={date}"
     merged: dict[int, EpisodePv] = {}
     access_date: str | None = None
-    for page in range(1, max_pages + 1):
+    page = 1
+    while True:
+        if max_pages is not None and page > max_pages:
+            break
         url = BASE.format(tab="chapter", ncode=ncode) + query
         if page > 1:
             url += f"&pv={page}"
@@ -138,12 +144,14 @@ def fetch_chapter(ncode: str, date: str | None = None, max_pages: int = 10) -> C
         if access_date is None:
             access_date = parse_access_date(html)
         eps = parse_episodes(html)
+        new_eps = [ep for ep in eps if ep.episode not in merged]
         if not eps:
             break
         for ep in eps:
             merged[ep.episode] = ep
-        if len(eps) < 500:
-            break
+        if not new_eps:
+            break  # 新規行がなければ最終ページ
+        page += 1
     return ChapterAccess(
         ncode=ncode,
         date=access_date or date or "",
