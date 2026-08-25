@@ -1,0 +1,158 @@
+"""KASASAGI（アクセス解析）のHTMLを取得・パースするモジュール。
+
+ページ構造（2026-08検証済み）:
+- /access/chapter/ncode/{ncode}/ : エピソード別。date=YYYY-MM-DD, sort=0..3,
+  pv=N（1ページ500話のNページ目）。PVテーブル(単位 PV)とユニークテーブル(単位 人)が同梱。
+- /access/day/ncode/{ncode}/?month=YYYYMM : 日別。行は「合計/APP/SP/PC」。
+  こちらも PV セクション(PV)とユニークセクション(人)が同梱。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+import requests
+
+BASE = "https://kasasagi.hinaproject.com/access/{tab}/ncode/{ncode}/"
+
+UA = "narou-analaize/0.1 (local personal analytics tool)"
+
+_REQUEST_INTERVAL_SEC = 2.0
+_last_request_at = 0.0
+
+
+@dataclass
+class EpisodePv:
+    episode: int
+    pv: int
+    unique: int | None = None
+
+
+@dataclass
+class ChapterAccess:
+    ncode: str
+    date: str = ""  # YYYY-MM-DD（KASASAGI集計日）
+    episodes: list[EpisodePv] = field(default_factory=list)
+
+
+@dataclass
+class DailyAccess:
+    date: str  # YYYY-MM-DD
+    pv: int = 0
+    app_pv: int | None = None
+    sp_pv: int | None = None
+    pc_pv: int | None = None
+    unique: int | None = None
+
+
+def _get(url: str) -> str:
+    global _last_request_at
+    elapsed = time.monotonic() - _last_request_at
+    if elapsed < _REQUEST_INTERVAL_SEC:
+        time.sleep(_REQUEST_INTERVAL_SEC - elapsed)
+    res = requests.get(url, headers={"User-Agent": UA}, timeout=30)
+    res.raise_for_status()
+    _last_request_at = time.monotonic()
+    return res.text
+
+
+def _normalize(html: str) -> str:
+    html = re.sub(r"<script.*?</script>", "", html, flags=re.S)
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = text.replace("&nbsp;", " ")
+    return re.sub(r"\s+", " ", text)
+
+
+def parse_title(html: str) -> str:
+    m = re.search(r"<title>(.*?)アクセス解析", html, re.S)
+    return m.group(1).strip() if m else ""
+
+
+def parse_access_date(html: str) -> str | None:
+    m = re.search(r"(\d{4})/(\d{2})/(\d{2})\([^)]+\) のページビュー", html)
+    if not m:
+        return None
+    return "-".join(m.groups())
+
+
+_EP_ROW = re.compile(r"ep\.(\d+) ([\d,]+) (PV|人)")
+
+
+def parse_episodes(html: str) -> list[EpisodePv]:
+    """chapter ページからエピソード別の PV／ユニークを抽出する。
+
+    同一epがPVテーブルとユニークテーブルに現れるため、単位を見てマージする。
+    """
+    found: dict[int, EpisodePv] = {}
+    for ep, val, unit in _EP_ROW.findall(_normalize(html)):
+        ep_i, num = int(ep), int(val.replace(",", ""))
+        row = found.setdefault(ep_i, EpisodePv(episode=ep_i, pv=0))
+        if unit == "PV":
+            row.pv = num
+        else:
+            row.unique = num
+    return [found[k] for k in sorted(found)]
+
+
+_DAY_ROW = re.compile(
+    r"(\d{2})/(\d{2})\([月火水木金土日]\) "
+    r"([\d,]+) (PV|人) "
+    r"([\d,]+) ([\d,]+) ([\d,]+)"
+)
+
+
+def parse_daily(html: str, year: int, month: int) -> list[DailyAccess]:
+    """day ページから月内の日別行を抽出する。
+
+    各日は PV 行（合計/APP/SP/PC）とユニーク行（合計/APP/SP/PC）が1回ずつ現れる。
+    """
+    by_date: dict[str, DailyAccess] = {}
+    for mm, dd, total, unit, dev1, dev2, dev3 in _DAY_ROW.findall(_normalize(html)):
+        date = f"{year:04d}-{int(mm):02d}-{int(dd):02d}"
+        row = by_date.setdefault(date, DailyAccess(date=date))
+        nums = [int(x.replace(",", "")) for x in (total, dev1, dev2, dev3)]
+        if unit == "PV":
+            row.pv, row.app_pv, row.sp_pv, row.pc_pv = nums
+        else:
+            row.unique = nums[0]
+    return [by_date[d] for d in sorted(by_date)]
+
+
+def fetch_chapter(ncode: str, date: str | None = None, max_pages: int = 10) -> ChapterAccess:
+    """エピソード別アクセスを取得する。date は 'YYYY-MM-DD'。
+
+    KASASAGIは1ページ500話。pv=N パラメータで続きを取得する。
+    """
+    query = "?sort=0"
+    if date:
+        query += f"&date={date}"
+    merged: dict[int, EpisodePv] = {}
+    access_date: str | None = None
+    for page in range(1, max_pages + 1):
+        url = BASE.format(tab="chapter", ncode=ncode) + query
+        if page > 1:
+            url += f"&pv={page}"
+        html = _get(url)
+        if access_date is None:
+            access_date = parse_access_date(html)
+        eps = parse_episodes(html)
+        if not eps:
+            break
+        for ep in eps:
+            merged[ep.episode] = ep
+        if len(eps) < 500:
+            break
+    return ChapterAccess(
+        ncode=ncode,
+        date=access_date or date or "",
+        episodes=[merged[k] for k in sorted(merged)],
+    )
+
+
+def fetch_daily_month(ncode: str, year: int, month: int) -> list[DailyAccess]:
+    """指定月の日別アクセス（合計/APP/SP/PC＋ユニーク）を取得する。"""
+    url = BASE.format(tab="day", ncode=ncode) + f"?month={year}{month:02d}"
+    html = _get(url)
+    return parse_daily(html, year, month)

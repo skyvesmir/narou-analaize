@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>narou-analaize</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --accent:#0a7d4f; --bg:#f6f8f7; --card:#fff; --line:#e3e8e5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:#1c2420; }
+  header { background:var(--accent); color:#fff; padding:18px 28px; }
+  header h1 { margin:0; font-size:20px; letter-spacing:.04em; }
+  main { max-width:980px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  .card h2 { margin:0 0 10px; font-size:16px; }
+  .novel-link { font-size:17px; font-weight:700; color:var(--accent); text-decoration:none; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); font-size:14px; }
+  form.inline { display:flex; gap:8px; flex-wrap:wrap; }
+  input[type=text] { padding:8px 10px; border:1px solid var(--line); border-radius:6px; flex:1; min-width:180px; }
+  button, .btn { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:8px 16px; cursor:pointer; text-decoration:none; display:inline-block; }
+  button.danger { background:#b3423a; }
+  .muted { color:#67756e; font-size:13px; }
+  .kpi { display:flex; gap:14px; flex-wrap:wrap; margin:8px 0; }
+  .kpi div { background:#eef4f0; border-radius:8px; padding:10px 14px; min-width:130px; }
+  .kpi b { display:block; font-size:20px; }
+</style>
+</head>
+<body>
+<header><h1>📊 narou-analaize <span style="font-weight:400;font-size:13px">— 小説家になろう アクセス解析</span></h1></header>
+<main>
+
+<div class="card">
+  <h2>作品を追加</h2>
+  <form class="inline" method="post" action="/register">
+    <input type="text" name="ncode" placeholder="Nコード（例: n2267be）" required>
+    <input type="text" name="memo" placeholder="メモ（任意）">
+    <button type="submit">登録して収集</button>
+  </form>
+  <p class="muted">初回収集には数秒〜（KASASAGIへの配慮で2秒間隔でアクセスします）。R18作品は公式API対象外のため登録できません。</p>
+</div>
+
+{% if cards %}
+<div class="card">
+  <h2>登録中の作品 ({{ cards|length }})</h2>
+  <table>
+    <tr><th>タイトル</th><th>総合Pt</th><th>ブックマーク</th><th>収集PV合計</th><th>最終掲載</th><th></th></tr>
+    {% for c in cards %}
+    <tr>
+      <td><a class="novel-link" href="/novel/{{ c.ncode }}">{{ c.title }}</a> <span class="muted">{{ c.ncode }}</span></td>
+      <td>{{ c.global_point or 0 }}</td>
+      <td>{{ c.fav_novel_cnt or 0 }}</td>
+      <td>{{ "{:,}".format(c.pv_total_collected) }}</td>
+      <td class="muted">{{ (c.general_lastup or "")[:16] }}</td>
+      <td>
+        <form method="post" action="/unregister/{{ c.ncode }}" onsubmit="return confirm('登録解除しますか？（データは残ります）')">
+          <button class="danger" type="submit">解除</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p style="margin-top:12px"><a class="btn" href="#" onclick="this.textContent='収集中...';fetch('/collect',{method:'POST'}).then(()=>location.reload());return false;">🔄 全作品を今すぐ再収集</a></p>
+</div>
+{% else %}
+<div class="card"><p>まだ作品が登録されていません。Nコードを追加してください。<br>
+<span class="muted">例: あなたの作品のURL https://ncode.syosetu.com/n0000xx/ の「n0000xx」部分</span></p></div>
+{% endif %}
+
+</main>
+</body>
+</html>

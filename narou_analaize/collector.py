@@ -1,0 +1,88 @@
+"""登録作品のデータ収集パイプライン。"""
+
+from __future__ import annotations
+
+import datetime
+import sqlite3
+
+from . import db, kasasagi, narou_api
+
+
+class CollectReport:
+    def __init__(self) -> None:
+        self.ncodes: list[str] = []
+        self.episodes_saved: dict[str, int] = {}
+        self.daily_saved: dict[str, int] = {}
+        self.updates_detected: list[dict] = []
+        self.errors: list[str] = []
+
+    def to_dict(self) -> dict:
+        return {
+            "ncodes": self.ncodes,
+            "episodes_saved": self.episodes_saved,
+            "daily_saved": self.daily_saved,
+            "updates_detected": self.updates_detected,
+            "errors": self.errors,
+        }
+
+
+def collect_novel(conn: sqlite3.Connection, ncode: str, report: CollectReport) -> None:
+    ncode = ncode.lower()
+    report.ncodes.append(ncode)
+    try:
+        # 1) 公式APIでメタデータ取得（更新検知を兼ねる）
+        novels = narou_api.fetch_novels([ncode])
+        if not novels:
+            report.errors.append(f"{ncode}: 小説APIに見つかりません（非公開/削除/R18の可能性）")
+            return
+        novel = novels[0]
+        prev = db.get_novel(conn, ncode)
+        prev_lastup = prev.get("general_lastup") if prev else None
+        db.upsert_novel(conn, novel)
+
+        # 2) KASASAGI からエピソード別（最新集計日）と日別（当月＋前月）を取得
+        chapter = kasasagi.fetch_chapter(ncode)
+        today = datetime.date.today()
+        last_month = today.replace(day=1) - datetime.timedelta(days=1)
+        daily_rows = []
+        for ym in (today.replace(day=1), last_month):
+            daily_rows.extend(
+                r.__dict__ for r in kasasagi.fetch_daily_month(ncode, ym.year, ym.month)
+            )
+
+        db.save_episode_snapshot(
+            conn,
+            ncode,
+            chapter.date or today.isoformat(),
+            [(e.episode, e.pv, e.unique) for e in chapter.episodes],
+        )
+        report.episodes_saved[ncode] = len(chapter.episodes)
+        report.daily_saved[ncode] = db.save_daily_access(conn, ncode, daily_rows)
+
+        # 3) 更新イベント検知（general_lastup 変化 or 話数増）
+        new_eps = 0
+        if prev and prev.get("general_all_no") is not None:
+            new_eps = max(0, (novel.get("general_all_no") or 0) - prev["general_all_no"])
+        changed = (
+            prev is not None
+            and (novel.get("general_lastup") != prev_lastup or new_eps > 0)
+        )
+        if changed:
+            db.record_update_event(conn, ncode, novel.get("general_lastup"), prev_lastup, new_eps)
+            report.updates_detected.append(
+                {
+                    "ncode": ncode,
+                    "general_lastup": novel.get("general_lastup"),
+                    "new_episodes": new_eps,
+                }
+            )
+    except Exception as exc:  # 収集は1作品失敗でも続行したい
+        report.errors.append(f"{ncode}: {exc}")
+
+
+def collect_all(conn: sqlite3.Connection, ncodes: list[str] | None = None) -> CollectReport:
+    report = CollectReport()
+    targets = ncodes or db.list_registry(conn)
+    for i, ncode in enumerate(targets):
+        collect_novel(conn, ncode, report)
+    return report
