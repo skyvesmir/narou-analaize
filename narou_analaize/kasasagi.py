@@ -3,8 +3,11 @@
 ページ構造（2026-08検証済み）:
 - /access/chapter/ncode/{ncode}/ : エピソード別。date=YYYY-MM-DD, sort=0..3,
   pv=N（Nページ目、1ページ500話・上限なし）。PVテーブル(単位 PV)とユニークテーブル(単位 人)が同梱。
-  ※sort=1(エピソード昇順)推奨。無指定/sort=0は降順。JS埋め込みチャートデータは上位3000話打ち切りだが
-  liリスト側は全話分ページングされる（32425話の作品で全件取得実証済み）。
+  ※sort=1(エピソード昇順)推奨。無指定/sort=0は降順。
+  ※重要: pv=N を指定すると、PVテーブルは「Nページ目の担当範囲(ep500*(N-1)+1〜500*N)のみ実値」で
+  それ以外の行は0埋めダミーになる。ユニークテーブルは常に1ページ目(ep1〜500)のみ実値。
+  → 全話分取得するには pv=1,2,3... とループし、各応答から非ゼロ行だけをマージすること。
+  JS埋め込みチャートデータは上位3000話打ち切りだが liリスト側は全行返る。
 - /access/day/ncode/{ncode}/?month=YYYYMM : 日別。行は「合計/APP/SP/PC」。
   こちらも PV セクション(PV)とユニークセクション(人)が同梱。
 """
@@ -126,12 +129,16 @@ def fetch_chapter(ncode: str, date: str | None = None, max_pages: int | None = N
     """エピソード別アクセスを取得する。date は 'YYYY-MM-DD'。
 
     KASASAGIは1ページ500話で、pv=N パラメータ（N=2ページ目以降）でページングする。
+    pv=N 応答では Nページ目の担当範囲のみ実値で、他行は0埋めダミーのため
+    非ゼロ行だけをマージする（真の0は「行なし」として扱い、集計時に0補完する）。
+    ユニークテーブルは常に1ページ目分しか実値が来ない。
     max_pages=None の場合は空ページまで自動的に全ページ取得する。
     """
     query = "?sort=1"  # エピソード昇順固定（無指定は降順のため）
     if date:
         query += f"&date={date}"
     merged: dict[int, EpisodePv] = {}
+    seen_pv: set[int] = set()
     access_date: str | None = None
     page = 1
     while True:
@@ -144,13 +151,25 @@ def fetch_chapter(ncode: str, date: str | None = None, max_pages: int | None = N
         if access_date is None:
             access_date = parse_access_date(html)
         eps = parse_episodes(html)
-        new_eps = [ep for ep in eps if ep.episode not in merged]
         if not eps:
             break
         for ep in eps:
-            merged[ep.episode] = ep
+            prev = merged.get(ep.episode)
+            if ep.pv > 0:
+                # PVはこのページ担当範囲の実値。UQが未設定なら補完
+                if prev is None:
+                    merged[ep.episode] = ep
+                else:
+                    prev.pv = ep.pv
+                    if ep.unique and not prev.unique:
+                        prev.unique = ep.unique
+            elif ep.unique and prev is None:
+                # PV=0・UQのみの行（当日アクセスなし。1ページ目範囲内のみ実値）
+                merged[ep.episode] = ep
+        new_eps = [ep for ep in eps if ep.pv > 0 and ep.episode not in seen_pv]
+        seen_pv.update(ep.episode for ep in eps if ep.pv > 0)
         if not new_eps:
-            break  # 新規行がなければ最終ページ
+            break  # 新規PV行がなければ最終ページ
         page += 1
     return ChapterAccess(
         ncode=ncode,

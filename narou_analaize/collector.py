@@ -86,3 +86,54 @@ def collect_all(conn: sqlite3.Connection, ncodes: list[str] | None = None) -> Co
     for i, ncode in enumerate(targets):
         collect_novel(conn, ncode, report)
     return report
+
+
+def backfill(
+    conn: sqlite3.Connection,
+    ncode: str,
+    days: int = 30,
+    *,
+    until: datetime.date | None = None,
+    progress=None,
+) -> dict:
+    """過去 N 日分のエピソード別PVを遡行取得して蓄積する。
+
+    KASASAGIの章別ページは任意の過去日（2014-07-03以降）を取得できるため、
+    これを日単位でループし episode_snapshots に追記する。
+    1話あたり500話/ページなので長編は複数リクエストになる点に注意。
+    戻り値: {"days_fetched": 取得できた日数, "episodes_total": 最終合算行数, "errors": [...]}
+    """
+    ncode = ncode.lower()
+    if until is None:
+        until = datetime.date.today() - datetime.timedelta(days=1)  # 当日は集計中の可能性が高い
+    dates = [until - datetime.timedelta(days=i) for i in range(days)]
+    dates.reverse()  # 古い順に保存
+
+    errors: list[str] = []
+    fetched_days = 0
+    for i, d in enumerate(dates):
+        try:
+            ch = kasasagi.fetch_chapter(ncode, date=d.isoformat())
+        except Exception as exc:
+            errors.append(f"{d.isoformat()}: {exc}")
+            continue
+        if not ch.episodes:
+            # 集計開始前 or データ無しの日。ただし1日も取れず全滅なら後続も無駄なので抜ける
+            if fetched_days == 0 and i >= 2:
+                break
+            continue
+        db.save_episode_snapshot(
+            conn,
+            ncode,
+            ch.date or d.isoformat(),
+            [(e.episode, e.pv, e.unique) for e in ch.episodes],
+        )
+        fetched_days += 1
+        if progress:
+            progress(d, len(ch.episodes), sum(e.pv for e in ch.episodes))
+    return {
+        "ncode": ncode,
+        "days_fetched": fetched_days,
+        "dates_requested": len(dates),
+        "errors": errors,
+    }

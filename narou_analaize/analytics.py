@@ -73,51 +73,72 @@ def _date_range(start: datetime.date, end: datetime.date) -> list[str]:
 @dataclass
 class DropoffCurve:
     episodes: list[int]
-    retention: list[float]   # ep1=100% 基準の残存率
-    pv: list[int]
+    retention: list[float]   # 先頭話=100% 基準の残存率
+    pv: list[int]            # 合算PV（mode=cumulative）または当日PV（mode=daily）
     biggest_drops: list[dict]  # 前話比で落ち幅が大きい順
+    mode: str                # "cumulative"(複数日合算) or "daily"(単日)
+    days_aggregated: int     # 合算したアクセス日数
 
 
 def analyze_dropoff(conn: sqlite3.Connection, ncode: str) -> DropoffCurve | None:
-    """最新スナップショットのエピソード別PVから離脱カーブを作る。
+    """エピソード別PVから離脱カーブを作る。
 
-    注意: KASASAGIのエピソード別PVは「その日その話が読まれた回数」の累積ではない。
-    最新集計日の値なので、連載が続いている作品では古い話ほど当日アクセスが小さくなる
-    （バックログ読み）。よって「累計ベースの離脱率」はスナップショット蓄積が進んだ後に
-    合算で推定する。ここでは現時点で分かる形を2種返す:
-    - 当日のエピソード間相対比（新規読者の導線切れ検知に有効）
-    - 蓄積済み全スナップショット合算による近似累積カーブ
+    蓄積された複数日分のスナップショットがあれば全日分を合算した
+    累積ベースのカーブ（backfill併用で真の離脱率に近づく）を返す。
+    データが1日分のみなら当日アクセスの相対比（daily モード）になる。
     """
     ncode = ncode.lower()
-    snaps = db.get_latest_snapshots(conn, ncode)
-    if not snaps:
+    history = db.get_episode_history(conn, ncode)
+    if not history:
         return None
-    eps = [r["episode"] for r in snaps]
-    pvs = [r["pv"] for r in snaps]
-    base_pv = pvs[0] if pvs and eps[0] == 1 else (pvs[0] if pvs else 0)
-    if not pvs or base_pv <= 0:
-        # ep1が0PVだと基準がない。最大値を基準にする
-        base_pv = max(pvs) if pvs else 0
+
+    # エピソードごとに全アクセス日分を合算
+    cum: dict[int, int] = {}
+    uni: dict[int, int] = {}
+    dates: set[str] = set()
+    latest_date_rows: dict[int, dict] = {}  # dailyフォールバック用
+    for r in history:
+        dates.add(r["snapshot_date"])
+        ep = r["episode"]
+        cum[ep] = cum.get(ep, 0) + (r["pv"] or 0)
+        uni[ep] = uni.get(ep, 0) + (r["unique_count"] or 0)
+
+    eps = sorted(cum)
+    if not eps:
+        return None
+    values = [cum[ep] for ep in eps]
+
+    # 基準値: ep1（なければ最大値）。両方ゼロならユニーク合算で代用
+    base_idx = eps.index(1) if 1 in eps else 0
+    base_pv = values[base_idx] if values else 0
+    if base_pv <= 0:
+        base_pv = max(values) if values else 0
+    if base_pv <= 0:
+        base_pv = max(uni.values()) if uni else 0
+        values = [uni[ep] for ep in eps]
     if base_pv <= 0:
         return None
-    retention = [round(p / base_pv * 100, 1) for p in pvs]
+
+    retention = [round(v / base_pv * 100, 1) for v in values]
 
     drops = []
-    for i in range(1, len(pvs)):
-        prev_p, cur_p = pvs[i - 1], pvs[i]
+    for i in range(1, len(values)):
+        prev_p, cur_p = values[i - 1], values[i]
         if prev_p > 0:
             drop_pct = round((prev_p - cur_p) / prev_p * 100, 1)
-            drops.append(
-                {
-                    "from_episode": eps[i - 1],
-                    "to_episode": eps[i],
-                    "drop_pct": drop_pct,
-                }
-            )
-    drops.sort(key=lambda x: x["drop_pct"], reverse=False)  # 最も落ちた順（負値＝増加は最後尾）
-    drops = [d for d in drops if d["drop_pct"] > 0][:10]
+            if drop_pct > 0:
+                drops.append({"from_episode": eps[i - 1], "to_episode": eps[i], "drop_pct": drop_pct})
+    drops.sort(key=lambda x: x["drop_pct"], reverse=True)
+    drops = drops[:10]
 
-    return DropoffCurve(episodes=eps, retention=retention, pv=pvs, biggest_drops=drops)
+    return DropoffCurve(
+        episodes=eps,
+        retention=retention,
+        pv=values,
+        biggest_drops=drops,
+        mode="cumulative" if len(dates) > 1 else "daily",
+        days_aggregated=len(dates),
+    )
 
 
 # ---------- ファン化率 ----------

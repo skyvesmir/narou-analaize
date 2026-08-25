@@ -6,12 +6,13 @@ import datetime
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from narou_analaize import analytics, db, kasasagi  # noqa: E402
+from narou_analaize import analytics, db, kasasagi, collector  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -134,6 +135,33 @@ class TestDbAndAnalytics:
         assert curve.episodes[0] == 1
         assert curve.retention[0] == 100.0
         assert len(curve.biggest_drops) > 0
+        assert curve.mode == "daily"      # 単日のみ
+        assert curve.days_aggregated == 1
+
+    def test_dropoff_cumulative_multi_day(self, conn):
+        self._seed(conn)
+        # 2日分のスナップショットを保存 → 合算モードになる
+        day1 = [(i + 1, 100 - i * 5, i) for i in range(10)]   # ep1=100 ... ep10=55
+        day2 = [(i + 1, 50 - i * 2, i) for i in range(10)]    # ep1=50  ... ep10=32
+        db.save_episode_snapshot(conn, "n0000aa", "2026-08-22", day1)
+        db.save_episode_snapshot(conn, "n0000aa", "2026-08-23", day2)
+        curve = analytics.analyze_dropoff(conn, "n0000aa")
+        assert curve.mode == "cumulative"
+        assert curve.days_aggregated == 2
+        # ep1: 100+50=150 / ep10: 55+32=87
+        assert curve.pv[0] == 150
+        assert curve.pv[9] == 87
+        assert curve.retention[0] == 100.0
+        assert curve.retention[9] == pytest.approx(58.0, abs=0.1)
+
+    def test_dropoff_zero_base_falls_back_to_unique(self, conn):
+        self._seed(conn)
+        # PV全ゼロでもユニークがあればカーブを作る
+        rows = [(i + 1, 0, 10 - i) for i in range(5)]
+        db.save_episode_snapshot(conn, "n0000aa", "2026-08-23", rows)
+        curve = analytics.analyze_dropoff(conn, "n0000aa")
+        assert curve is not None
+        assert curve.retention[0] == 100.0
 
     def test_fan_rate(self, conn):
         self._seed(conn)
@@ -148,3 +176,60 @@ class TestDbAndAnalytics:
         assert not db.add_to_registry(conn, "n0000bb")  # 正規化済みで重複
         assert db.list_registry(conn) == ["n0000bb"]
         assert db.remove_from_registry(conn, "N0000BB")
+
+
+class TestBackfill:
+    @pytest.fixture()
+    def conn(self, tmp_path):
+        return db.connect(tmp_path / "test.db")
+
+    def _fake_chapter(self, episodes, date):
+        ch = kasasagi.ChapterAccess(ncode="n0000aa", date=date, episodes=episodes)
+        return ch
+
+    def test_backfill_saves_multiple_days(self, conn):
+        # 3日分のfetch_chapterをモック（日付ごとに異なるPV）
+        pv_by_day = {
+            "2026-08-20": 100,
+            "2026-08-21": 200,
+            "2026-08-22": 300,
+        }
+        def fake_fetch(ncode, date=None):
+            d = (date or "")[:10]
+            if d in pv_by_day:
+                eps = [kasasagi.EpisodePv(episode=1, pv=pv_by_day[d], unique=pv_by_day[d] // 10)]
+                return self._fake_chapter(eps, d)
+            return self._fake_chapter([], d)
+
+        with patch.object(kasasagi, "fetch_chapter", side_effect=fake_fetch):
+            result = collector.backfill(conn, "n0000aa", days=3, until=datetime.date(2026, 8, 22))
+
+        assert result["days_fetched"] == 3
+        history = db.get_episode_history(conn, "n0000aa")
+        assert len(history) == 3
+        # 合算で ep1 = 600
+        curve = analytics.analyze_dropoff(conn, "n0000aa")
+        assert curve.mode == "cumulative"
+        assert curve.pv[0] == 600
+
+    def test_backfill_stops_on_empty_start(self, conn):
+        # 最初から全滅なら早期打ち切り
+        with patch.object(kasasagi, "fetch_chapter", return_value=self._fake_chapter([], "2026-08-22")):
+            result = collector.backfill(conn, "n0000aa", days=30, until=datetime.date(2026, 8, 22))
+        assert result["days_fetched"] == 0
+
+    def test_backfill_skips_empty_days_but_continues(self, conn):
+        # 一部の日だけデータ無しでも続行する
+        def fake_fetch(ncode, date=None):
+            d = (date or "")[:10]
+            if d == "2026-08-21":
+                return self._fake_chapter([], d)   # 空の日
+            eps = [kasasagi.EpisodePv(episode=1, pv=50, unique=5)]
+            return self._fake_chapter(eps, d)
+
+        with patch.object(kasasagi, "fetch_chapter", side_effect=fake_fetch):
+            result = collector.backfill(
+                conn, "n0000aa", days=3,
+                until=datetime.date(2026, 8, 22),
+            )
+        assert result["days_fetched"] == 2

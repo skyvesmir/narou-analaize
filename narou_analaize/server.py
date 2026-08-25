@@ -131,6 +131,18 @@ def collect():
     return RedirectResponse("/", status_code=303)
 
 
+@app.post("/novel/{ncode}/backfill")
+def backfill_route(request: Request, ncode: str, days: int = Form(30)):
+    days = max(1, min(days, 400))  # 上限400日（KASASAGI集計開始2014-07まで遡行可）
+    conn = get_conn()
+    try:
+        result = collector.backfill(conn, ncode, days)
+    finally:
+        conn.close()
+    # 簡易のため詳細はログへ。ユーザーには作品ページで結果を見てもらう
+    return RedirectResponse(f"/novel/{ncode}", status_code=303)
+
+
 @app.get("/api/novel/{ncode}")
 def api_novel(ncode: str):
     conn = get_conn()

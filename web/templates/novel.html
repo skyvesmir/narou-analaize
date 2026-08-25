@@ -90,15 +90,35 @@
 {% endif %}
 
 <div class="card">
-  <h2>離脱カーブ（エピソード別）{% if snap_date %} <span class="muted">集計日 {{ snap_date }}</span>{% endif %}</h2>
+  <h2>離脱カーブ（エピソード別）{% if dropoff %} <span class="muted">
+    {% if dropoff.mode == "cumulative" %}過去{{ dropoff.days_aggregated }}日分の合算（累積ベース）
+    {% else %}単日モード — 「遡行取得」で精度アップ{% endif %}
+  </span>{% endif %}{% if snap_date %} <span class="muted">最新集計日 {{ snap_date }}</span>{% endif %}</h2>
+  <div style="margin:8px 0">
+    <form class="inline" method="post" action="/novel/{{ ncode }}/backfill"
+          onsubmit="const b=this.querySelector('button');b.textContent='遡行中...数分かかります';return true;">
+      <label style="font-size:13px">遡行する日数:
+        <select name="days" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px">
+          <option value="7">7日</option>
+          <option value="30" selected>30日</option>
+          <option value="90">90日</option>
+          <option value="365">365日</option>
+        </select>
+      </label>
+      <button type="submit">📚 遡行取得（離脱カーブ高精度化）</button>
+    </form>
+    <span class="muted">※ 過去の日次エピソード別PVを取得して合算します。長編ほど時間がかかります。</span>
+  </div>
   {% if dropoff %}
   <canvas id="dropChart"></canvas>
-  <p class="muted">ep1〜を100%基準とした当日アクセスの相対比。落ち幅の大きい箇所:
+  <p class="muted">ep1〜を100%基準とした{% if dropoff.mode == "cumulative" %}<b>累積アクセス</b>比（真の離脱カーブ近似）。{% else %}当日アクセスの相対比。{% endif %}落ち幅の大きい箇所:
     {% for d in dropoff.biggest_drops[:5] %}
       ep{{ d.from_episode }}→{{ d.to_episode }} (-{{ d.drop_pct }})%{{ "、" if not loop.last }}
     {% endfor %}
   </p>
-  <p class="muted">※KASASAGIのエピソード別は「その日に読まれた回数」。累積離脱率は毎日収集して蓄積すると精度が上がります。</p>
+  {% if dropoff.mode != "cumulative" %}
+  <p class="muted">※現在は単日のデータのみです。「遡行取得」を押すと複数日分が合算され、累積ベースの正確な離脱率が見えるようになります。</p>
+  {% endif %}
   {% else %}
   <p class="muted">データがありません。</p>
   {% endif %}
@@ -137,14 +157,19 @@ new Chart(document.getElementById('dailyChart'), {
 <script>
 const drop = {{ dropoff | tojson }};
 new Chart(document.getElementById('dropChart'), {
-  type: 'bar',
+  type: 'line',
   data: {
     labels: drop.episodes.map(e => e),
-    datasets: [ { label: '残存率%', data: drop.retention, backgroundColor:'rgba(10,125,79,.65)' } ]
+    datasets: [ { label: '残存率%', data: drop.retention, borderColor:'#0a7d4f',
+                  backgroundColor:'rgba(10,125,79,.12)', fill:true, pointRadius:0, borderWidth:2, tension:.25 } ]
   },
   options: {
-    plugins:{ legend:{ display:false } },
-    scales:{ y:{ beginAtZero:true, suggestedMax:110 } },
+    plugins:{ legend:{ display:false },
+      tooltip:{ callbacks:{ title: items => 'ep' + items[0].label } } },
+    scales:{
+      y:{ beginAtZero:true },
+      x:{ ticks:{ maxTicksLimit:20, callback: function(v){ return 'ep' + this.getLabelForValue(v); } } }
+    },
     responsive:true, maintainAspectRatio:true
   }
 });
