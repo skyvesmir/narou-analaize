@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>{{ novel.title or ncode }} | narou-analaize</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --accent:#0a7d4f; --bg:#f6f8f7; --card:#fff; --line:#e3e8e5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:#1c2420; }
+  header { background:var(--accent); color:#fff; padding:14px 28px; display:flex; align-items:center; gap:16px; }
+  header h1 { margin:0; font-size:18px; }
+  header a { color:#dff0e7; font-size:13px; }
+  main { max-width:1080px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  .card h2 { margin:0 0 6px; font-size:16px; }
+  .muted { color:#67756e; font-size:13px; }
+  .kpi { display:flex; gap:12px; flex-wrap:wrap; margin-top:10px; }
+  .kpi div { background:#eef4f0; border-radius:8px; padding:10px 14px; min-width:130px; }
+  .kpi b { display:block; font-size:22px; }
+  canvas { max-height:340px; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; }
+  th, td { text-align:left; padding:5px 10px; border-bottom:1px solid var(--line); font-size:13px; }
+  .warn { background:#fdf3e7; border-color:#ecd9bd; }
+  form.inline { display:inline; }
+  button.danger { background:#b3423a; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📊 {{ novel.title or ncode }} <span style="font-weight:400;font-size:13px">{{ ncode }}</span></h1>
+  <a href="/">← 作品一覧へ</a>
+  <a href="https://ncode.syosetu.com/{{ ncode }}/" target="_blank">なろうで開く ↗</a>
+  <form class="inline" method="post" action="/collect" style="margin-left:auto">
+    <button type="submit" style="background:#fff;color:var(--accent)">🔄 再収集</button>
+  </form>
+  <form class="inline" method="post" action="/unregister/{{ ncode }}" onsubmit="return confirm('登録解除しますか？')">
+    <button class="danger" type="submit">解除</button>
+  </form>
+</header>
+<main>
+
+{% if not novel %}
+<div class="card warn"><p>この作品のデータがまだありません。一覧ページから「登録して収集」を実行してください。</p></div>
+{% endif %}
+
+<div class="card">
+  <h2>サマリー</h2>
+  {% if novel %}
+  <div class="kpi">
+    <div>総合評価<b>{{ novel.global_point or 0 }}</b></div>
+    <div>ブックマーク<b>{{ novel.fav_novel_cnt or 0 }}</b></div>
+    <div>全話数<b>{{ novel.general_all_no or 0 }}</b></div>
+    <div>文字数<b>{{ "{:,}".format(novel.length or 0) }}</b></div>
+    <div>収集PV合計<b>{{ "{:,}".format(fan.pv_total_estimate or 0) if fan else 0 }}</b></div>
+    {% if fan and fan.fan_rate is not none %}
+    <div>ファン化率<b>{{ fan.fan_rate }}%</b><span class="muted">BM/PV</span></div>
+    {% endif %}
+  </div>
+  <p class="muted">{{ fan.note if fan else "" }} 最終掲載: {{ novel.general_lastup }} ／ ジャンル: {{ novel.genre }} ／ キーワード: {{ novel.keyword }}</p>
+
+  {% if launch and launch.launch_type != "データ不足" %}
+  <div class="kpi">
+    <div>誕生タイプ<b>{% if launch.launch_type == "爆発型" %}🔥 爆発型{% else %}🌱 地味スタート型{% endif %}</b>
+      <span class="muted">初日 {{ "{:,}".format(launch.day1_total_pv) }} → 3日目 {{ "{:,}".format(launch.day3_total_pv) }} PV（{{ launch.growth_ratio_d3_d1 }}倍）</span></div>
+    {% if launch.day7_total_pv is not none %}
+    <div>7日目PV<b>{{ "{:,}".format(launch.day7_total_pv) }}</b></div>
+    {% endif %}
+  </div>
+  <p class="muted">{{ launch.note }}</p>
+  {% endif %}
+
+  {% if gap %}
+  <div class="kpi">
+    <div>GP-PV乖離<b>{{ gap.gap_type }}</b>
+      {% if gap.gap_type == "読まれてるのに低GP（無言読者層）" %}
+      <span class="muted">直近日均 {{ "{:,}".format(gap.recent_daily_pv_avg) }} PV なのに GP {{ "{:,}".format(gap.global_point) }}</span>
+      {% else %}
+      <span class="muted">GP/PV比 {{ gap.gp_per_pv }}</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if one_hit %}
+  <div class="kpi">
+    <div>推移判定<b>{% if "一発屋" in one_hit.verdict %}💀 {% elif "持続型" in one_hit.verdict %}✓ {% elif "減衰" in one_hit.verdict %}📉 {% endif %}{{ one_hit.verdict }}</b>
+      <span class="muted">ピーク {{ one_hit.peak_day }}（{{ "{:,}".format(one_hit.peak_pv) }} PV/日）→ 最新 {{ one_hit.latest_day }}（{{ "{:,}".format(one_hit.latest_pv) }}） 減衰率 {{ "%.2f"|format(one_hit.decay_ratio * 100) }}%</span></div>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>日別PV（更新反応が見える）</h2>
+  {% if daily %}
+  <canvas id="dailyChart"></canvas>
+  {% else %}
+  <p class="muted">日別データがありません。「再収集」を実行してください。</p>
+  {% endif %}
+</div>
+
+{% if reactions %}
+<div class="card">
+  <h2>更新反応分析</h2>
+  <table>
+    <tr><th>更新日</th><th>更新前7日 平均PV/日</th><th>更新後3日 合計PV</th><th>反応倍率</th></tr>
+    {% for r in reactions %}
+    <tr>
+      <td>{{ r.event_date }}</td>
+      <td>{{ r.pv_before_avg }}</td>
+      <td>{{ "{:,}".format(r.pv_after_total) }}</td>
+      <td>{% if r.lift_ratio %}<b>{{ r.lift_ratio }}×</b>{% else %}—{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted">反応倍率 = 更新後3日の日均PV ÷ 更新前7日の日均PV。更新検知は収集時の general_lastup 変化によるため、次回収集以降に蓄積されます。</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>離脱カーブ（エピソード別）{% if dropoff %} <span class="muted">
+    {% if dropoff.mode == "cumulative" %}過去{{ dropoff.days_aggregated }}日分の合算（累積ベース）
+    {% else %}単日モード — 「遡行取得」で精度アップ{% endif %}
+  </span>{% endif %}{% if snap_date %} <span class="muted">最新集計日 {{ snap_date }}</span>{% endif %}</h2>
+  <div style="margin:8px 0">
+    <form class="inline" method="post" action="/novel/{{ ncode }}/backfill"
+          onsubmit="const b=this.querySelector('button');b.textContent='遡行中...数分かかります';return true;">
+      <label style="font-size:13px">遡行する日数:
+        <select name="days" style="padding:4px 6px;border:1px solid var(--line);border-radius:4px">
+          <option value="7">7日</option>
+          <option value="30" selected>30日</option>
+          <option value="90">90日</option>
+          <option value="365">365日</option>
+        </select>
+      </label>
+      <button type="submit">📚 遡行取得（離脱カーブ高精度化）</button>
+    </form>
+    <span class="muted">※ 過去の日次エピソード別PVを取得して合算します。長編ほど時間がかかります。</span>
+  </div>
+  {% if dropoff %}
+  <canvas id="dropChart"></canvas>
+  <p class="muted">ep1〜を100%基準とした{% if dropoff.mode == "cumulative" %}<b>累積アクセス</b>比（真の離脱カーブ近似）。{% else %}当日アクセスの相対比。{% endif %}落ち幅の大きい箇所:
+    {% for d in dropoff.biggest_drops[:5] %}
+      ep{{ d.from_episode }}→{{ d.to_episode }} (-{{ d.drop_pct }})%{{ "、" if not loop.last }}
+    {% endfor %}
+  </p>
+  {% if dropoff.mode != "cumulative" %}
+  <p class="muted">※現在は単日のデータのみです。「遡行取得」を押すと複数日分が合算され、累積ベースの正確な離脱率が見えるようになります。</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">データがありません。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>投稿時間のおすすめ</h2>
+  {% if hour_rec %}
+  <canvas id="hourChart"></canvas>
+  <p>推奨時間帯: <b>{{ hour_rec.best_hours|map("string")|join("時, ") }}時</b> のあたり（{{ hour_rec.note }}）</p>
+  {% else %}
+  <p class="muted">時間別データがまだ蓄積されていません。KASASAGIの「総合」ページは本日/昨日分のみのため、毎日収集を回すと曜日×時間帯の平均から推奨投稿時間を算出できるようになります。</p>
+  {% endif %}
+</div>
+
+</main>
+
+{% if daily %}
+<script>
+const daily = {{ daily | tojson }};
+new Chart(document.getElementById('dailyChart'), {
+  type: 'line',
+  data: {
+    labels: daily.map(d => d.date.slice(5)),
+    datasets: [
+      { label: 'PV', data: daily.map(d => d.pv), borderColor:'#0a7d4f', tension:.25, pointRadius:2 },
+      { label: 'ユニーク', data: daily.map(d => d.unique_count), borderColor:'#4c86c6', tension:.25, pointRadius:2, borderDash:[5,3] },
+    ]
+  },
+  options: { plugins:{ legend:{ position:'bottom' } }, scales:{ y:{ beginAtZero:true } } }
+});
+</script>
+{% endif %}
+
+{% if dropoff %}
+<script>
+const drop = {{ dropoff | tojson }};
+new Chart(document.getElementById('dropChart'), {
+  type: 'line',
+  data: {
+    labels: drop.episodes.map(e => e),
+    datasets: [ { label: '残存率%', data: drop.retention, borderColor:'#0a7d4f',
+                  backgroundColor:'rgba(10,125,79,.12)', fill:true, pointRadius:0, borderWidth:2, tension:.25 } ]
+  },
+  options: {
+    plugins:{ legend:{ display:false },
+      tooltip:{ callbacks:{ title: items => 'ep' + items[0].label } } },
+    scales:{
+      y:{ beginAtZero:true },
+      x:{ ticks:{ maxTicksLimit:20, callback: function(v){ return 'ep' + this.getLabelForValue(v); } } }
+    },
+    responsive:true, maintainAspectRatio:true
+  }
+});
+</script>
+{% endif %}
+
+{% if hour_rec %}
+<script>
+const hr = {{ hour_rec | tojson }};
+new Chart(document.getElementById('hourChart'), {
+  type: 'bar',
+  data: { labels: hr.hours.map(h=>h+'時'), datasets:[{ label:'平均PV', data:hr.avg_pv_by_hour, backgroundColor: hr.hours.map(h=>hr.best_hours.includes(h)?'#d9822b':'rgba(10,125,79,.55)') }] },
+  options: { plugins:{ legend:{display:false} } }
+});
+</script>
+{% endif %}
+
+</body>
+</html>
