@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>narou-analaize</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --accent:#0a7d4f; --bg:#f6f8f7; --card:#fff; --line:#e3e8e5; --side:#eaf3ef; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:#1c2420; display:flex; min-height:100vh; }
+#sidebar { width:280px; min-width:280px; background:var(--side); border-right:1px solid var(--line); padding:16px 12px; overflow-y:auto; height:100vh; position:sticky; top:0; }
+#sidebar h1 { font-size:14px; margin:0 0 4px; color:var(--accent); }
+#sidebar .gen { font-size:11px; color:#67756e; margin-bottom:10px; }
+.nav-item { display:block; padding:7px 10px; border-radius:6px; cursor:pointer; font-size:12px; line-height:1.5; color:#1c2420; text-decoration:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nav-item:hover { background:#fff; }
+.nav-item.active { background:var(--accent); color:#fff; }
+.nav-item .badges { display:block; font-size:10px; color:#67756e; }
+.nav-item.active .badges { color:#dff0e7; }
+#main { flex:1; padding:20px 24px; overflow-y:auto; max-height:100vh; }
+#main h2 { font-size:16px; margin:0 0 10px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:14px; }
+.muted { color:#67756e; font-size:13px; }
+.kpi { display:flex; gap:10px; flex-wrap:wrap; margin:8px 0; }
+.kpi div { background:#eef4f0; border-radius:8px; padding:8px 12px; min-width:110px; font-size:12px; }
+.kpi b { display:block; font-size:18px; }
+.badge { display:inline-block; border-radius:5px; padding:2px 7px; font-size:11px; white-space:nowrap; }
+.hot { background:#fdeeee; color:#b3423a; } .cool { background:#eaf3fd; color:#2a6db0; }
+.ok { background:#e8f5ee; color:#0a7d4f; } .warm { background:#fdf3e7; color:#9c6f1f; }
+.dead { background:#f1ecec; color:#6b5555; }
+table { border-collapse:collapse; width:100%; margin-top:6px; }
+th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); font-size:12px; }
+th { background:#eef4f0; }
+.num { text-align:right; font-variant-numeric:tabular-nums; }
+canvas { max-width:100%; }
+.view-tabs { display:flex; gap:6px; margin-bottom:12px; }
+.view-tabs button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 14px; cursor:pointer; font-size:12px; }
+.view-tabs button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+section { display:none; }
+section.active { display:block; }
+footer { text-align:center; color:#8a978f; font-size:11px; margin:20px 0; }
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h1>📊 narou-analaize</h1>
+  <div class="gen" id="genTime"></div>
+  <a class="nav-item" data-view="compare" onclick="showView('compare')">🔍 比較ダッシュボード</a>
+  <div style="margin:8px 0 2px; font-size:11px; color:#67756e; padding:0 4px;">作品一覧</div>
+  <div id="novelList"></div>
+</div>
+
+<div id="main">
+
+<section id="sec-compare" class="active">
+  <div class="view-tabs">
+    <button class="active" onclick="showView('compare', this)">🔍 比較ダッシュボード</button>
+  </div>
+  <div class="card">
+    <h2>登録作品サマリー（成長倍率降順）</h2>
+    <table id="summaryTable"><thead><tr>
+      <th>#</th><th>タイトル</th><th class="num">総合Pt</th><th class="num">BM</th><th>誕生タイプ</th>
+      <th class="num">初日PV</th><th class="num">成長倍率</th><th class="num">直近日均PV</th><th>GP-PV乖離</th><th>推移判定</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px;">
+    <div class="card"><h2>誕生初速（初日PV × day3/day1倍率）</h2><canvas id="chartLaunch"></canvas></div>
+    <div class="card"><h2>GP × 直近日均PV</h2><canvas id="chartGap"></canvas></div>
+  </div>
+</section>
+
+<section id="sec-novel">
+  <div class="view-tabs">
+    <button onclick="showView('compare', this)" style="background:#eef">← 比較へ戻る</button>
+  </div>
+  <div class="card" id="novelSummary"></div>
+  <div class="card" id="novelNewAxes"></div>
+  <div class="card" id="novelDailyCard" style="display:none"><h2>日別PV</h2><canvas id="chartDaily"></canvas></div>
+  <div class="card" id="novelDropCard" style="display:none"><h2>離脱カーブ</h2><canvas id="chartDrop"></canvas><div class="muted" id="dropNote"></div></div>
+  <div class="card" id="novelHourCard" style="display:none"><h2>投稿時間のおすすめ</h2><canvas id="chartHour"></canvas><div class="muted" id="hourNote"></div></div>
+</section>
+
+<footer>このファイル1枚で完結 — サーバー不要・オフライン動作</footer>
+</div>
+
+__CHARTJS__
+
+<script>
+const DATA = __DATA__;
+
+// ==================== 状態 ====================
+let currentNovel = null;
+let chartInstances = {};
+
+function destroyCanvas(id) {
+  if (chartInstances[id]) { chartInstances[id].destroy(); delete chartInstances[id]; }
+}
+
+// ==================== ビュー切替 ====================
+function showView(view, btn) {
+  document.querySelectorAll('section').forEach(s => s.classList.remove('active'));
+  document.getElementById('sec-' + (view === 'compare' ? 'compare' : 'novel')).classList.add('active');
+  document.querySelectorAll('#sidebar .nav-item').forEach(a => {
+    a.classList.toggle('active', a.dataset.view === view || (view !== 'compare' && a.dataset.ncode === view));
+  });
+  if (view === 'compare') {
+    renderSummaryTable();
+    renderScatters();
+  } else {
+    currentNovel = view;
+    renderNovel();
+  }
+}
+
+// ==================== サイドバー ====================
+function renderSidebar() {
+  document.getElementById('genTime').textContent = '生成: ' + DATA.generated_at;
+  const list = DATA.rows.map(r => {
+    const badges = [];
+    if (r.launch_type === '爆発型') badges.push('🔥' + (r.growth_ratio||'') + '倍');
+    else if (r.launch_type === '地味スタート型') badges.push('🌱');
+    if (r.one_hit_verdict) {
+      if (r.one_hit_verdict.includes('一発屋')) badges.push('💀');
+      else if (r.one_hit_verdict.includes('持続型')) badges.push('✓');
+      else if (r.one_hit_verdict.includes('減衰')) badges.push('📉');
+    }
+    return { ncode: r.ncode, title: r.title, badges: badges.join(' ') };
+  });
+  document.getElementById('novelList').innerHTML = list.map(r => `
+    <a class="nav-item" data-view="${r.ncode}" data-ncode="${r.ncode}" onclick="showView('${r.ncode}')">
+      ${esc(r.title)}<span class="badges">${r.badges}</span>
+    </a>`).join('');
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+// ==================== 比較ダッシュボード ====================
+function badgeLaunch(t, ratio) {
+  if (!t || t === 'データ不足') return '<span class="muted">—</span>';
+  if (t === '爆発型') return `<span class="badge hot">🔥 爆発型 (${ratio}倍)</span>`;
+  return `<span class="badge cool">🌱 ${esc(t)}</span>`;
+}
+function badgeOneHit(v) {
+  if (!v) return '<span class="muted">—</span>';
+  const cls = v.includes('一発屋') ? 'dead' : (v.includes('持続型') ? 'ok' : (v.includes('減衰') ? 'warm' : ''));
+  const mark = v.includes('一発屋') ? '💀' : (v.includes('持続型') ? '✓' : (v.includes('減衰') ? '📉' : ''));
+  return `<span class="badge ${cls}">${mark} ${esc(v)}</span>`;
+}
+
+function renderSummaryTable() {
+  const tb = document.querySelector('#summaryTable tbody');
+  tb.innerHTML = DATA.rows.map((r, i) => `
+    <tr>
+      <td>${i+1}</td><td><a onclick="showView('${r.ncode}')" style="cursor:pointer;color:var(--accent)">${esc(r.title)}</a></td>
+      <td class="num">${r.global_point.toLocaleString()}</td>
+      <td class="num">${r.fav.toLocaleString()}</td>
+      <td>${badgeLaunch(r.launch_type, r.growth_ratio)}</td>
+      <td class="num">${r.day1.toLocaleString()}</td>
+      <td class="num">${r.growth_ratio != null ? r.growth_ratio + '×' : '—'}</td>
+      <td class="num">${Math.round(r.recent_pv_avg).toLocaleString()}</td>
+      <td>${r.gap_type ? (r.gap_type.includes('無言') ? '<span style="color:#b3423a;font-weight:700">' + esc(r.gap_type) + '</span>' : esc(r.gap_type)) : '—'}</td>
+      <td>${badgeOneHit(r.one_hit_verdict)}</td>
+    </tr>`).join('');
+}
+
+function mkScatter(canvasId, mapFn, xLabel, yLabel, tipFn, xLog=true, yLog=false) {
+  destroyCanvas(canvasId);
+  const el = document.getElementById(canvasId);
+  if (!el || typeof Chart === 'undefined') return;
+  chartInstances[canvasId] = new Chart(el, {
+    type: 'scatter',
+    data: { datasets: [{ data: DATA.rows.map(mapFn), backgroundColor: DATA.rows.map(mapFn).map(d => d.c || '#0a7d4f'), pointRadius: 7 }] },
+    options: {
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: tipFn } } },
+      scales: {
+        x: Object.assign({ type: xLog ? 'logarithmic' : 'linear', title: { display: true, text: xLabel } }, {}),
+        y: Object.assign({ title: { display: true, text: yLabel }, beginAtZero: !yLog }, yLog ? { type: 'logarithmic' } : {})
+      },
+      onClick: (e, els) => {
+        if (els.length) {
+          const idx = els[0].index;
+          showView(DATA.rows[idx].ncode);
+        }
+      }
+    }
+  });
+}
+
+function renderScatters() {
+  mkScatter('chartLaunch',
+    r => ({ x: Math.max(r.day1, 1), y: Math.max(r.growth_ratio || 0.01, 0.01), label: r.title, c: r.launch_type === '爆発型' ? '#b3423a' : '#4c86c6' }),
+    '公開初日PV（対数）', 'day3/day1 倍率',
+    c => `${c.raw.label}: 初日${c.raw.x.toLocaleString()}PV → ${c.raw.y}倍`,
+    true, false);
+
+  mkScatter('chartGap',
+    r => ({ x: Math.max(r.recent_pv_avg, 1), y: Math.max(r.global_point, 1), label: r.title, c: (r.gap_type||'').includes('無言') ? '#d9822b' : '#0a7d4f' }),
+    '直近日均PV（対数）', '総合評価GP（対数）',
+    c => `${c.raw.label}: 日均${Math.round(c.raw.x).toLocaleString()} / GP ${Math.round(c.raw.y).toLocaleString()}`,
+    true, true);
+}
+
+// ==================== 作品詳細 ====================
+function getNovel(ncode) { return DATA.rows.find(r => r.ncode === ncode); }
+
+function renderNovel() {
+  const r = getNovel(currentNovel);
+  if (!r) return;
+
+  const summary = document.getElementById('novelSummary');
+  const kpiItems = [
+    ['総合評価', r.global_point.toLocaleString()],
+    ['ブックマーク', r.fav.toLocaleString()],
+    ['全話数', r.general_all_no || 0],
+    ['収集PV合計', (r.pv_total_estimate||0).toLocaleString()],
+  ];
+  if (r.fan_rate != null) kpiItems.push(['ファン化率', r.fan_rate + '%']);
+  summary.innerHTML = `<h2>${esc(r.title)} <span class="muted">${r.ncode.toUpperCase()}</span></h2>
+    <div class="kpi">${kpiItems.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join('')}</div>
+    <p class="muted">${[r.general_firstup ? '公開 ' + r.general_firstup : '', r.general_lastup ? '最終掲載 ' + r.general_lastup : '', esc(r.keyword||'')].filter(Boolean).join(' ／ ')}</p>`;
+
+  const axes = document.getElementById('novelNewAxes');
+  const axesItems = [];
+  if (r.launch_type && r.launch_type !== 'データ不足') {
+    axesItems.push(['誕生タイプ', (r.launch_type === '爆発型' ? '🔥 ' : '🌱 ') + r.launch_type, `初日 ${r.day1.toLocaleString()} → 3日目 ${r.day3.toLocaleString()} PV（${r.growth_ratio}倍）`]);
+  }
+  if (r.gap_type) axesItems.push(['GP-PV乖離', r.gap_type, `GP/PV比 ${r.gp_per_pv ?? '—'}`]);
+  if (r.one_hit_verdict) axesItems.push(['推移判定', (r.one_hit_verdict.includes('一発屋') ? '💀 ' : (r.one_hit_verdict.includes('持続型') ? '✓ ' : '📉 ')) + r.one_hit_verdict, `ピーク→最新 減衰率 ${(((r.decay_ratio||0)*100).toFixed(1))}%`]);
+  axes.innerHTML = `<h2>新分析軸</h2><div class="kpi">${axesItems.map(([k, v, n]) => `<div>${k}<b>${v}</b><span class="muted">${n}</span></div>`).join('')}</div>`;
+
+  // 日別PV
+  const dailyCard = document.getElementById('novelDailyCard');
+  destroyCanvas('chartDaily');
+  if (r.daily && r.daily.some(d => d.pv)) {
+    dailyCard.style.display = '';
+    chartInstances.chartDaily = new Chart(document.getElementById('chartDaily'), {
+      type: 'line',
+      data: { labels: r.daily.map(d => d.date.slice(5)), datasets: [
+        { label: 'PV', data: r.daily.map(d => d.pv), borderColor: '#0a7d4f', tension: .25, pointRadius: 0 },
+        { label: 'ユニーク', data: r.daily.map(d => d.uq), borderColor: '#4c86c6', tension: .25, pointRadius: 0, borderDash: [5,3] }
+      ] },
+      options: { plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true } }, interaction: { mode: 'index', intersect: false } }
+    });
+  } else { dailyCard.style.display = 'none'; }
+
+  // 離脱カーブ
+  const dropCard = document.getElementById('novelDropCard');
+  destroyCanvas('chartDrop');
+  const dr = r.dropoff;
+  if (dr && dr.episodes && dr.episodes.length) {
+    dropCard.style.display = '';
+    chartInstances.chartDrop = new Chart(document.getElementById('chartDrop'), {
+      type: 'line',
+      data: { labels: dr.episodes.map(x => x), datasets: [{ label: '残存率%', data: dr.retention, borderColor: '#0a7d4f', backgroundColor: 'rgba(10,125,79,.12)', fill: true, pointRadius: 0, borderWidth: 2, tension: .25 }] },
+      options: { plugins: { legend: { display: false }, tooltip: { callbacks: { title: items => 'ep' + items[0].label } } }, scales: { y: { beginAtZero: true }, x: { ticks: { maxTicksLimit: 20 } } } }
+    });
+    document.getElementById('dropNote').textContent = `累積 ${dr.mode}・${dr.days}日分`;
+  } else { dropCard.style.display = 'none'; }
+
+  // 投稿時間
+  const hourCard = document.getElementById('novelHourCard');
+  destroyCanvas('chartHour');
+  const hr = r.hour_rec;
+  if (hr && hr.hours && hr.hours.length) {
+    hourCard.style.display = '';
+    chartInstances.chartHour = new Chart(document.getElementById('chartHour'), {
+      type: 'bar',
+      data: { labels: hr.hours.map(h => h + '時'), datasets: [{ label: '平均PV', data: hr.avg, backgroundColor: hr.hours.map(h => (hr.best||[]).includes(h) ? '#d9822b' : 'rgba(10,125,79,.55)') }] },
+      options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+    });
+    document.getElementById('hourNote').textContent = '推奨時間帯: ' + (hr.best||[]).map(h => h + '時').join(', ');
+  } else { hourCard.style.display = 'none'; }
+}
+
+// 初期化
+renderSidebar();
+showView('compare');
+
+</script>
+</body>
+</html>

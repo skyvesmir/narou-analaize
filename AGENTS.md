@@ -129,3 +129,17 @@ uvicorn narou_analaize.server:app --port 8310   # → http://127.0.0.1:8310
 - エスケープ: タイトル等のテキストは html.escape、ROWS JSON は `</` → `<\/` に置換（XSS対策）
 - ブラウザ検証済み: サマリー表/散布図2種/作品別日別PVチャートの描画を確認
 - テスト: TestExportHtml 6件追加 → **31 passed**
+
+## 単一HTMLアプリ（2026-08-26 実装済み `export_html.py` + `web/app_template.html`）
+- 使い方: `python -m narou_analaize.export_html [出力パス]`（デフォルト ./narou_report.html）
+- サーバー統合: `GET /export` でダウンロード（attachment、narou_report_YYYY-MM-DD.html）。一覧ページにリンクあり
+- 構成: build_report_data（全作品のサマリー+各種分析+daily/dropoff/hour_rec）→ render_html（SPA風単一HTMLアプリ）
+- SPA構造: `web/app_template.html` をベースに `__CHARTJS__` と `__DATA__` を置換
+  - サイドバー: 作品一覧＋誕生タイプ/推移判定バッジ
+  - 比較ダッシュボード: サマリー表＋散布図2種（クリックで作品詳細へ）
+  - 作品詳細: サマリー・新分析軸・日別PV・離脱カーブ・投稿時間推奨
+- Chart.js: `_load_chartjs()` はローカルキャッシュ `~/.cache/chartjs/chart.umd.min.js`（環境変数 CHARTJS_CACHE で変更可）を内蔵。
+  `</script` を含む配信物は埋め込まずCDNタグへフォールバック。オフラインでも開ける
+- エスケープ: DATA JSON は `</` → `<\/` に置換（XSS対策）
+- ブラウザ検証済み: サイドバー切替・比較散布図・作品詳細（日別PV/離脱カーブ）の描画を確認
+- テスト: TestExportHtml 6件 → **31 passed**

@@ -323,24 +323,22 @@ class TestExportHtml:
         data = export_html.build_report_data(conn)
         html = export_html.render_html(data, '<script src="cdn"></script>')
         assert html.startswith("<!DOCTYPE html>")
-        assert "全作品サマリー" in html
-        assert "const ROWS = [" in html
+        assert "登録作品サマリー" in html
+        assert "const DATA = " in html
         assert '<script src="cdn"></script>' in html
+        assert "showView" in html
 
     def test_render_html_escapes_special_chars(self, conn):
         self._seed(conn)
         data = export_html.build_report_data(conn)
         html = export_html.render_html(data, "")
-        # タイトルの < > " はエスケープされる
-        assert "テスト&lt;&amp;作品&gt;&quot;" in html
-        # ROWSのデータ内 "</" は "<\/" に置換されて壊れない
-        idx = html.find("const ROWS = ")
-        assert idx > 0
+        # DATAのJSON内 "</" は "<\/" に置換されて壊れない
         import json, re
 
-        m = re.search(re.escape("const ROWS = ") + r"(\[.*\]);", html[idx:], re.S)
+        m = re.search(re.escape("const DATA = ") + r"(\{.*?\});\n", html[html.find("const DATA = "):], re.S)
         payload = json.loads(m.group(1).replace("<\\/", "</"))
-        assert isinstance(payload, list)
+        assert isinstance(payload, dict)
+        assert payload["rows"][0]["title"] == 'テスト<&作品>"</script>'
 
     def test_export_report_writes_file(self, conn, tmp_path):
         self._seed(conn)
