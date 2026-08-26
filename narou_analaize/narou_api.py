@@ -52,10 +52,15 @@ def _strip_allcount(data: list | dict) -> list[dict]:
 
 
 def fetch_novels(ncodes: list[str]) -> list[dict]:
-    """Nコード群から作品情報を取得する（lim500上限のため分割）。"""
+    """Nコード群から作品情報を取得する（lim500上限のため分割）。
+
+    存在しないncodeを渡すとAPI側が全件検索にフォールバックして
+    無関係な作品を返すため、返却データを要求ncodeでフィルタする。
+    """
     out: list[dict] = []
     for i in range(0, len(ncodes), 500):
         chunk = ncodes[i : i + 500]
+        wanted = {n.lower() for n in chunk}
         data = _get(
             NOVEL_API,
             {
@@ -66,7 +71,7 @@ def fetch_novels(ncodes: list[str]) -> list[dict]:
                 "opt": "weekly",
             },
         )
-        out.extend(_strip_allcount(data))
+        out.extend(d for d in _strip_allcount(data) if d.get("ncode", "").lower() in wanted)
         time.sleep(1)
     return out
 

@@ -217,3 +217,167 @@ def recommend_post_hour(conn: sqlite3.Connection, ncode: str) -> HourRecommendat
         sample_days=count,
         note=f"{count}日分の時間別データに基づく推奨。",
     )
+
+# ---------- 誕生初速タイプ判定 ----------
+
+@dataclass
+class LaunchProfile:
+    ncode: str
+    title: str | None
+    firstup: str | None
+    day1_total_pv: int          # 公開初日の全話合算PV
+    day3_total_pv: int          # 3日目の合算PV
+    day7_total_pv: int          # 7日目の合算PV（欠損時 None）
+    growth_ratio_d3_d1: float   # day3/day1（爆発型の判定指標）
+    launch_type: str            # "爆発型" / "地味スタート型" / "データ不足"
+    note: str
+
+
+def analyze_launch_profile(conn: sqlite3.Connection, ncode: str) -> LaunchProfile | None:
+    """公開直後の日次PVから誕生初速を判定する。
+
+    backfillで蓄積した episode_snapshots を日別に合算し、
+    day1→day3 の伸び率で「爆発型 / 地味スタート型」に分類する。
+    """
+    ncode = ncode.lower()
+    novel = db.get_novel(conn, ncode)
+    if not novel or not novel.get("general_firstup"):
+        return None
+    first_date = datetime.date.fromisoformat(novel["general_firstup"][:10])
+
+    rows = conn.execute(
+        "SELECT snapshot_date, SUM(pv) AS total FROM episode_snapshots "
+        "WHERE ncode = ? GROUP BY snapshot_date ORDER BY snapshot_date",
+        (ncode,),
+    ).fetchall()
+    daily = {r["snapshot_date"]: r["total"] or 0 for r in rows}
+
+    def at(offset: int) -> int | None:
+        d = (first_date + datetime.timedelta(days=offset)).isoformat()
+        return daily.get(d)
+
+    day1, day3 = at(0), at(2)
+    day7 = at(6)
+    if day1 is None or day3 is None:
+        return LaunchProfile(
+            ncode=ncode, title=novel.get("title"), firstup=novel.get("general_firstup"),
+            day1_total_pv=day1 or 0, day3_total_pv=day3 or 0, day7_total_pv=day7,
+            growth_ratio_d3_d1=0.0, launch_type="データ不足",
+            note="公開直後のスナップショットが足りません（backfill併用推奨）。",
+        )
+
+    ratio = day3 / day1 if day1 > 0 else 0.0
+    if ratio >= 10:
+        ltype, note = "爆発型", f"3日で{ratio:.0f}倍。ランキング流入か一括投稿の波に乗った形。"
+    else:
+        ltype, note = "地味スタート型", f"3日で{ratio:.1f}倍。初期は静かでも継続投稿で成長するタイプ。"
+
+    return LaunchProfile(
+        ncode=ncode, title=novel.get("title"), firstup=novel.get("general_firstup"),
+        day1_total_pv=day1, day3_total_pv=day3, day7_total_pv=day7,
+        growth_ratio_d3_d1=round(ratio, 2), launch_type=ltype, note=note,
+    )
+
+
+# ---------- GP-PV乖離分析 ----------
+
+@dataclass
+class GpPvGap:
+    ncode: str
+    title: str | None
+    global_point: int | None
+    recent_daily_pv_avg: float   # 直近N日の日均PV（episode_snapshots合算）
+    gp_per_pv: float             # GP÷日均PV（小さいほど「読まれてるのに評価されない」）
+    gap_type: str                # "読まれてるのに低GP" / "高GPだが停滞" / "均衡" / "データ不足"
+    sample_days: int
+
+
+def analyze_gp_pv_gap(conn: sqlite3.Connection, ncode: str, recent_days: int = 5) -> GpPvGap | None:
+    """GPと直近日次PVの乖離を測定する。
+
+    稀代の悪女型（大量PVなのにGP低い＝無言読者層）と、
+    交換日記型（ブクマだけ残ってPV死んだ＝一発屋）を検出するための指標。
+    """
+    ncode = ncode.lower()
+    novel = db.get_novel(conn, ncode)
+    if not novel:
+        return None
+
+    rows = conn.execute(
+        "SELECT snapshot_date, SUM(pv) AS total FROM episode_snapshots "
+        "WHERE ncode = ? AND snapshot_date >= ? GROUP BY snapshot_date ORDER BY snapshot_date DESC LIMIT ?",
+        (ncode, (datetime.date.today() - datetime.timedelta(days=14)).isoformat(), recent_days),
+    ).fetchall()
+    if not rows:
+        return None
+    totals = [r["total"] or 0 for r in rows]
+    avg_pv = sum(totals) / len(totals) if totals else 0.0
+
+    gp = novel.get("global_point") or 0
+    gp_per_pv = gp / avg_pv if avg_pv > 0 else 0.0
+
+    if avg_pv <= 0:
+        gap_type = "データ不足"
+    elif avg_pv >= 10000 and gp < 100000:
+        gap_type = "読まれてるのに低GP（無言読者層）"
+    elif gp >= 100000 and avg_pv < 1000:
+        gap_type = "高GPだが現在は停滞"
+    else:
+        gap_type = "均衡"
+
+    return GpPvGap(
+        ncode=ncode, title=novel.get("title"),
+        global_point=gp, recent_daily_pv_avg=round(avg_pv, 1),
+        gp_per_pv=round(gp_per_pv, 2), gap_type=gap_type,
+        sample_days=len(totals),
+    )
+
+
+# ---------- 一発屋判定 ----------
+
+@dataclass
+class OneHitProfile:
+    ncode: str
+    title: str | None
+    peak_day: str           # 最大PV日
+    peak_pv: int
+    latest_day: str
+    latest_pv: int
+    decay_ratio: float      # 最新/ピーク（0.05以下なら一発屋）
+    verdict: str            # "一発屋" / "持続型" / "データ不足"
+
+
+def analyze_one_hit(conn: sqlite3.Connection, ncode: str) -> OneHitProfile | None:
+    """日次PVの時系列から「バズった後に失速したか」を判定する。
+
+    交換日記型の検出用：ピーク日から最新日の減衰率で分類する。
+    """
+    ncode = ncode.lower()
+    rows = conn.execute(
+        "SELECT snapshot_date, SUM(pv) AS total FROM episode_snapshots "
+        "WHERE ncode = ? GROUP BY snapshot_date ORDER BY snapshot_date",
+        (ncode,),
+    ).fetchall()
+    if len(rows) < 4:
+        return None
+    peak_row = max(rows, key=lambda r: r["total"] or 0)
+    latest_row = rows[-1]
+    peak_pv = peak_row["total"] or 0
+    latest_pv = latest_row["total"] or 0
+    decay = latest_pv / peak_pv if peak_pv > 0 else 0.0
+
+    if latest_pv <= 0:
+        verdict = "データ不足"
+    elif decay <= 0.05:
+        verdict = "一発屋（ピークの5%以下まで失速）"
+    elif decay <= 0.3:
+        verdict = "減衰気味"
+    else:
+        verdict = "持続型"
+    return OneHitProfile(
+        ncode=ncode, title=db.get_novel(conn, ncode).get("title") if db.get_novel(conn, ncode) else None,
+        peak_day=peak_row["snapshot_date"], peak_pv=peak_pv,
+        latest_day=latest_row["snapshot_date"], latest_pv=latest_pv,
+        decay_ratio=round(decay, 4), verdict=verdict,
+    )
+
