@@ -15,7 +15,7 @@ UA = "narou-analaize/0.1 (local personal analytics tool)"
 
 # ofパラメータ用: 取得する項目（短縮名）
 NOVEL_FIELDS = (
-    "t-n-uid-w-s-biggenre-g-k-general_firstup-general_lastup-nt-e-ga-l-i"
+    "t-n-uid-w-s-biggenre-g-k-gf-gl-nt-e-ga-l-i"
     "-gp-dp-wp-mp-qp-yp-fn-ir-ibl-igl-iz-it-ite-pk-r"
 )
 

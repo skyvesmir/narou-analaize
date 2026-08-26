@@ -109,17 +109,30 @@ def backfill(
     dates = [until - datetime.timedelta(days=i) for i in range(days)]
     dates.reverse()  # 古い順に保存
 
+    # 公開日以前は確実にデータ無しのため、遡行開始日を公開日にクランプする
+    try:
+        info = narou_api.fetch_novels([ncode])
+        firstup = info[0].get("general_firstup", "") if info else ""
+        if firstup:
+            first_date = datetime.date.fromisoformat(firstup[:10])
+            if dates[0] < first_date:
+                dates = [d for d in dates if d >= first_date]
+    except Exception:
+        pass  # 公式APIが使えなければ従来通り全日程試行
+
     errors: list[str] = []
     fetched_days = 0
-    for i, d in enumerate(dates):
+    empty_streak = 0
+    for d in dates:
         try:
             ch = kasasagi.fetch_chapter(ncode, date=d.isoformat())
         except Exception as exc:
             errors.append(f"{d.isoformat()}: {exc}")
             continue
         if not ch.episodes:
-            # 集計開始前 or データ無しの日。ただし1日も取れず全滅なら後続も無駄なので抜ける
-            if fetched_days == 0 and i >= 2:
+            empty_streak += 1
+            # 連続7日空なら作品未公開とみなして打ち切り（新規投稿は古い日が空になる）
+            if fetched_days == 0 and empty_streak >= 7:
                 break
             continue
         db.save_episode_snapshot(
