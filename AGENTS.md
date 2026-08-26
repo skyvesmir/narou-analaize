@@ -119,3 +119,13 @@ uvicorn narou_analaize.server:app --port 8310   # → http://127.0.0.1:8310
 
 ### テスト
 - tests/test_parsers.py: 新分析軸3種（launch_profile 通常/爆発型、gp_pv_gap、one_hit）+ parse_hourly/save_hourly_stats のテスト追加。**25 passed**
+
+## 単一HTMLレポート（2026-08-26 実装済み `export_html.py`）
+- 使い方: `python -m narou_analaize.export_html [出力パス]`（デフォルト ./narou_report.html）
+- サーバー統合: `GET /export` でダウンロード（attachment、narou_report_YYYY-MM-DD.html）。一覧ページにリンクあり
+- 構成: build_report_data（全作品のサマリー+各種分析+daily/dropoff/hour_rec）→ render_html（自己完結HTML）
+- Chart.js: `_load_chartjs()` はローカルキャッシュ `~/.cache/chartjs/chart.umd.min.js`（環境変数 CHARTJS_CACHE で変更可）を内蔵。
+  `</script` を含む配信物は埋め込まずCDNタグへフォールバック。オフラインでも開ける
+- エスケープ: タイトル等のテキストは html.escape、ROWS JSON は `</` → `<\/` に置換（XSS対策）
+- ブラウザ検証済み: サマリー表/散布図2種/作品別日別PVチャートの描画を確認
+- テスト: TestExportHtml 6件追加 → **31 passed**

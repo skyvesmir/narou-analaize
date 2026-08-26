@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from narou_analaize import analytics, db, kasasagi, collector  # noqa: E402
+from narou_analaize import analytics, db, kasasagi, collector, export_html  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -282,6 +282,88 @@ class TestDbAndAnalytics:
         assert oh.latest_day == "2026-08-04"
         assert oh.decay_ratio == 0.04
         assert "一発屋" in oh.verdict
+
+
+
+class TestExportHtml:
+    """単一HTMLレポートの生成テスト。"""
+
+    @pytest.fixture()
+    def conn(self, tmp_path):
+        return db.connect(tmp_path / "test.db")
+
+    def _seed(self, conn):
+        db.add_to_registry(conn, "n0000aa")
+        db.upsert_novel(
+            conn,
+            {
+                "ncode": "n0000aa",
+                "title": "テスト<&作品>\"</script>",
+                "global_point": 100,
+                "general_firstup": "2026-08-01 00:00:00",
+            },
+        )
+        db.save_daily_access(conn, "n0000aa", [{"date": "2026-08-01", "pv": 10}])
+        db.save_episode_snapshot(conn, "n0000aa", "2026-08-01", [(1, 10, 2)])
+        db.save_episode_snapshot(conn, "n0000aa", "2026-08-03", [(1, 200, 20)])
+
+    def test_build_report_data(self, conn):
+        self._seed(conn)
+        data = export_html.build_report_data(conn)
+        assert data["generated_at"]
+        assert len(data["rows"]) == 1
+        r = data["rows"][0]
+        assert r["ncode"] == "n0000aa"
+        assert r["launch_type"] == "爆発型"
+        assert r["daily"]
+        assert r["dropoff"] is not None
+
+    def test_render_html_structure(self, conn):
+        self._seed(conn)
+        data = export_html.build_report_data(conn)
+        html = export_html.render_html(data, '<script src="cdn"></script>')
+        assert html.startswith("<!DOCTYPE html>")
+        assert "全作品サマリー" in html
+        assert "const ROWS = [" in html
+        assert '<script src="cdn"></script>' in html
+
+    def test_render_html_escapes_special_chars(self, conn):
+        self._seed(conn)
+        data = export_html.build_report_data(conn)
+        html = export_html.render_html(data, "")
+        # タイトルの < > " はエスケープされる
+        assert "テスト&lt;&amp;作品&gt;&quot;" in html
+        # ROWSのデータ内 "</" は "<\/" に置換されて壊れない
+        idx = html.find("const ROWS = ")
+        assert idx > 0
+        import json, re
+
+        m = re.search(re.escape("const ROWS = ") + r"(\[.*\]);", html[idx:], re.S)
+        payload = json.loads(m.group(1).replace("<\\/", "</"))
+        assert isinstance(payload, list)
+
+    def test_export_report_writes_file(self, conn, tmp_path):
+        self._seed(conn)
+        out = export_html.export_report(conn, tmp_path / "r.html")
+        assert out.exists()
+        assert out.stat().st_size > 1000
+
+    def test_load_chartjs_falls_back_to_cdn(self):
+        tag, embedded = export_html._load_chartjs()
+        # キャッシュ不在ならCDNタグ、あれば内蔵タグ。どちらでも script を含む
+        assert "script" in tag
+
+    def test_html_without_breaking_script(self, conn):
+        """キャシェしを埋め込む場合でも </script があるならCDNにフォールバックする。"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d) / "x.js"
+            cache.write_text("ok </script >", encoding="utf-8")
+            with patch.object(export_html, "CHARTJS_CACHE", cache):
+                tag, embedded = export_html._load_chartjs()
+            assert embedded is False
+            assert "script src" in tag
 
 
 class TestBackfill:

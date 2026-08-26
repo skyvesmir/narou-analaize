@@ -48,7 +48,7 @@
 
 {% if cards %}
 <div class="card">
-  <h2>登録中の作品 ({{ cards|length }}) <a href="/compare" style="font-size:13px;margin-left:12px">🔍 20作品比較ダッシュボードへ →</a></h2>
+  <h2>登録中の作品 ({{ cards|length }}) <a href="/compare" style="font-size:13px;margin-left:12px">🔍 20作品比較ダッシュボードへ →</a> <a href="/export" style="font-size:13px;margin-left:12px">📄 単一HTMLレポートをダウンロード</a></h2>
   <table>
     <tr><th>タイトル</th><th>総合Pt</th><th>ブックマーク</th><th>収集PV合計</th><th>誕生タイプ</th><th>推移判定</th><th></th></tr>
     {% for c in cards %}

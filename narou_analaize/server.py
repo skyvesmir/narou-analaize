@@ -17,7 +17,7 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import analytics, collector, db, narou_api
+from . import analytics, collector, db, export_html, narou_api
 
 
 def _jsonable(obj):
@@ -188,6 +188,23 @@ def backfill_route(request: Request, ncode: str, days: int = Form(30)):
         conn.close()
     # 簡易のため詳細はログへ。ユーザーには作品ページで結果を見てもらう
     return RedirectResponse(f"/novel/{ncode}", status_code=303)
+
+
+@app.get("/export")
+def export_report_page():
+    """単一HTMLレポートを生成してダウンロードさせる。"""
+    conn = get_conn()
+    try:
+        data = export_html.build_report_data(conn)
+        chartjs_tag, _ = export_html._load_chartjs()
+        html = export_html.render_html(data, chartjs_tag)
+    finally:
+        conn.close()
+    filename = f"narou_report_{datetime.date.today().isoformat()}.html"
+    return HTMLResponse(
+        content=html,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/novel/{ncode}")
