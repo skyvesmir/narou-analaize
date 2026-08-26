@@ -13,6 +13,7 @@ class CollectReport:
         self.ncodes: list[str] = []
         self.episodes_saved: dict[str, int] = {}
         self.daily_saved: dict[str, int] = {}
+        self.hourly_saved: dict[str, int] = {}
         self.updates_detected: list[dict] = []
         self.errors: list[str] = []
 
@@ -58,6 +59,15 @@ def collect_novel(conn: sqlite3.Connection, ncode: str, report: CollectReport) -
         )
         report.episodes_saved[ncode] = len(chapter.episodes)
         report.daily_saved[ncode] = db.save_daily_access(conn, ncode, daily_rows)
+
+        # 2.5) KASASAGI topページから時間別PV（本日/昨日）を保存
+        #      毎日収集すれば曜日×時間帯の平均が溜まり投稿時間推奨が実用化される
+        try:
+            report.hourly_saved[ncode] = db.save_hourly_stats(
+                conn, ncode, kasasagi.fetch_hourly(ncode)
+            )
+        except Exception as exc:
+            report.errors.append(f"{ncode}: 時間別取得失敗 {exc}")
 
         # 3) 更新イベント検知（general_lastup 変化 or 話数増）
         new_eps = 0

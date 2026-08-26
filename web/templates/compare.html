@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>作品比較ダッシュボード | narou-analaize</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --accent:#0a7d4f; --bg:#f6f8f7; --card:#fff; --line:#e3e8e5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:#1c2420; }
+  header { background:var(--accent); color:#fff; padding:14px 28px; display:flex; align-items:center; gap:16px; }
+  header h1 { margin:0; font-size:18px; }
+  header a { color:#dff0e7; font-size:13px; }
+  main { max-width:1200px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  .card h2 { margin:0 0 10px; font-size:16px; }
+  .muted { color:#67756e; font-size:13px; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; }
+  th, td { text-align:left; padding:5px 10px; border-bottom:1px solid var(--line); font-size:13px; }
+  th { background:#eef4f0; position:sticky; top:0; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  canvas { margin-top:10px; }
+  .charts { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:900px){ .charts{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔍 作品比較ダッシュボード <span style="font-weight:400;font-size:13px">登録{{ rows|length }}作品</span></h1>
+  <a href="/">← 作品一覧へ</a>
+</header>
+<main>
+
+<div class="card">
+  <h2>誕生初速の散布図 <span class="muted">横軸=公開初日PV（対数）／縦軸=3日目倍率。右上=爆発型、左下=地味スタート型</span></h2>
+  {% if rows %}
+  <canvas id="launchChart" height="110"></canvas>
+  <p class="muted">※ 対数スケール。ラベルはncode。クリックで作品ページへ。</p>
+  {% else %}
+  <p class="muted">比較できるデータがありません。</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>GP × 直近日均PV の散布図 <span class="muted">右上=評価と人気が両立、右下=読まれてるのに低GP（無言読者層）、左上=高GPだが停滞</span></h2>
+  {% if rows %}
+  <canvas id="gapChart" height="110"></canvas>
+  {% endif %}
+</div>
+
+{% if rows %}
+<div class="card">
+  <h2>全作品一覧 <span class="muted">成長倍率降順</span></h2>
+  <table>
+    <tr><th>タイトル</th><th>総合Pt</th><th>BM</th><th>誕生タイプ</th><th class="num">初日PV</th><th class="num">3日目PV</th><th class="num">成長倍率</th><th class="num">直近日均PV</th><th>GP-PV乖離</th><th>推移判定</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td><a href="/novel/{{ r.ncode }}" style="color:var(--accent)">{{ r.title }}</a></td>
+      <td class="num">{{ "{:,}".format(r.global_point) }}</td>
+      <td class="num">{{ "{:,}".format(r.fav) }}</td>
+      <td>{% if r.launch_type == "爆発型" %}🔥 爆発型{% elif r.launch_type == "地味スタート型" %}🌱 地味スタート{% else %}{{ r.launch_type }}{% endif %}</td>
+      <td class="num">{{ "{:,}".format(r.day1) }}</td>
+      <td class="num">{{ "{:,}".format(r.day3) }}</td>
+      <td class="num">{% if r.growth_ratio is not none %}<b>{{ r.growth_ratio }}×</b>{% else %}—{% endif %}</td>
+      <td class="num">{{ "{:,}".format(r.recent_pv_avg|int) }}</td>
+      <td>{% if "無言" in r.gap_type %}<span style="color:#b3423a;font-weight:700">{{ r.gap_type }}</span>{% else %}{{ r.gap_type }}{% endif %}</td>
+      <td>{% if "一発屋" in r.one_hit_verdict %}💀 {{ r.one_hit_verdict }}{% elif "持続型" in r.one_hit_verdict %}✓ 持続型{% elif "減衰" in r.one_hit_verdict %}📉 {{ r.one_hit_verdict }}{% else %}{{ r.one_hit_verdict }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+
+<div class="card">
+  <h2>見方ガイド</h2>
+  <ul style="font-size:13px;line-height:1.9;margin:4px 0">
+    <li><b>🔥 爆発型</b>: 公開3日で10倍以上。ランキング流入・完結一括投稿の波に乗ったタイプ（ずたぼろ令嬢109倍など）</li>
+    <li><b>🌱 地味スタート型</b>: 初期は静かでも継続で大物化できるタイプ（本好き34PV→歴代級、薬の魔物58PV→ブクマ2.2万）</li>
+    <li><b>GP-PV乖離「読まれてるのに低GP」</b>: 大量に読まれているのに評価が伸びない＝無言一気読み層が多い現代型人気</li>
+    <li><b>💀 一発屋</b>: 誕生バズ後に失速。ピーク時のブクマは資産化せず放置される（交換日記パターン）</li>
+  </ul>
+</div>
+{% endif %}
+
+</main>
+
+{% if rows %}
+<script>
+const rows = {{ rows | tojson }};
+const labels = rows.map(r => r.ncode.toUpperCase());
+
+// 誕生初速散布図（対数X）
+new Chart(document.getElementById('launchChart'), {
+  type: 'scatter',
+  data: {
+    datasets: [{
+      label: '作品',
+      data: rows.map((r, i) => ({
+        x: Math.max(r.day1, 1),
+        y: r.growth_ratio || 0,
+        label: labels[i],
+        ncode: r.ncode
+      })),
+      backgroundColor: rows.map(r => r.launch_type === "爆発型" ? '#b3423a' : '#4c86c6'),
+      pointRadius: 7,
+    }]
+  },
+  options: {
+    plugins: {
+      legend: { display: false },
+      tooltip: { callbacks: { label: c => `${c.raw.label}: 初日${c.raw.x.toLocaleString()}PV → ${c.raw.y}倍` } }
+    },
+    scales: {
+      x: { type: 'logarithmic', title: { display: true, text: '公開初日PV（対数）' } },
+      y: { title: { display: true, text: 'day3/day1 倍率' }, beginAtZero: true }
+    },
+    onClick: (e, els) => {
+      if (els.length) {
+        const d = e.chart.data.datasets[els[0].datasetIndex].data[els[0].index];
+        location.href = '/novel/' + d.ncode;
+      }
+    }
+  }
+});
+
+// GP×日均PV散布図（両対数）
+new Chart(document.getElementById('gapChart'), {
+  type: 'scatter',
+  data: {
+    datasets: [{
+      label: '作品',
+      data: rows.map((r, i) => ({
+        x: Math.max(r.recent_pv_avg, 1),
+        y: Math.max(r.global_point, 1),
+        label: labels[i],
+        ncode: r.ncode,
+        gapless: r.gap_type.includes('無言')
+      })),
+      backgroundColor: rows.map(r => r.gap_type.includes('無言') ? '#d9822b' : '#0a7d4f'),
+      pointRadius: 7,
+    }]
+  },
+  options: {
+    plugins: {
+      legend: { display: false },
+      tooltip: { callbacks: { label: c => `${c.raw.label}: 日均${Math.round(c.raw.x).toLocaleString()}PV / GP ${Math.round(c.raw.y).toLocaleString()}` } }
+    },
+    scales: {
+      x: { type: 'logarithmic', title: { display: true, text: '直近日均PV（対数）' } },
+      y: { type: 'logarithmic', title: { display: true, text: '総合評価GP（対数）' } }
+    },
+    onClick: (e, els) => {
+      if (els.length) {
+        const d = e.chart.data.datasets[els[0].datasetIndex].data[els[0].index];
+        location.href = '/novel/' + d.ncode;
+      }
+    }
+  }
+});
+</script>
+{% endif %}
+
+</body>
+</html>

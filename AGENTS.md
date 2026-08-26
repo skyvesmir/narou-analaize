@@ -99,3 +99,23 @@ uvicorn narou_analaize.server:app --port 8310   # → http://127.0.0.1:8310
 - KASASAGIは非公式スクレイピングになるため、適切な間隔・UA識別・負荷配慮が必要。公開サービス化する場合は運営(HinaProject)へ確認が望ましい
 - 小説APIのst上限2000×lim500で全件取得にはページング設計が必要
 - PVの時系列「生値」はKASASAGI側に永続しない前提で、日次バッチでの蓄積設計が基本
+
+## アプリ改良（2026-08-25 実装済み）
+### 新分析軸のUI反映
+- 作品ページ: サマリー配下に「誕生タイプ（爆発型🔥/地味スタート🌱＋day1→day3倍率）」「GP-PV乖離」「推移判定（一発屋💀/減衰📉/持続型✓）」を表示
+- 一覧ページ: 「誕生タイプ」「推移判定」列をバッジ付きで追加。/compare へのリンク付き
+- `/compare`: 20作品比較ダッシュボード新設
+  - 誕生初速散布図（X=初日PV対数、Y=day3/day1倍率、クリックで作品ページへ遷移）
+  - GP×直近日均PV散布図（両対数。「読まれてるのに低GP」をオレンジで強調）
+  - 全作品一覧表（成長倍率降順）＋見方ガイド
+- `GET /api/novel/{ncode}` に launch/gp_pv_gap/one_hit を追加
+
+### 時間別収集（投稿時間推奨の実用化）
+- `kasasagi.fetch_hourly(ncode)` / `parse_hourly(html)`: topページの「本日/昨日」時間別PVをパース
+  - セクション区切りは「本日 YYYY/MM/DD(曜) のページビュー」。行形式「0時 6,428 PV APP SP PC」（合計値がtopページ総PVと一致することを実機検証済み）
+- `db.save_hourly_stats(conn, ncode, hourly_by_date)`: hourly_stats へ保存（ncode小文字化）
+- collector.collect_novel が収集時に自動で時間別も取得（失敗しても収集全体は継続）
+- 毎日収集を回すと曜日×時間帯の平均が溜まり、recommend_post_hour が実データで動くようになる
+
+### テスト
+- tests/test_parsers.py: 新分析軸3種（launch_profile 通常/爆発型、gp_pv_gap、one_hit）+ parse_hourly/save_hourly_stats のテスト追加。**25 passed**

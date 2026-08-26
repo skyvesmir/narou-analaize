@@ -205,6 +205,21 @@ def save_daily_access(
     return len(data)
 
 
+def save_hourly_stats(conn: sqlite3.Connection, ncode: str, hourly_by_date: dict) -> int:
+    """kasasagi.parse_hourly の結果 {date: [HourlyAccess, ...]} を保存する。"""
+    rows = [
+        (ncode.lower(), date, h.hour, h.pv)
+        for date, hours in hourly_by_date.items()
+        for h in hours
+    ]
+    conn.executemany(
+        "INSERT OR REPLACE INTO hourly_stats (ncode, date, hour, pv) VALUES (?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+    return len(rows)
+
+
 def record_update_event(
     conn: sqlite3.Connection,
     ncode: str,
@@ -217,6 +232,7 @@ def record_update_event(
 
     if prev_general_lastup is not None and general_lastup == prev_general_lastup:
         return False
+
     conn.execute(
         "INSERT OR REPLACE INTO update_events "
         "(ncode, detected_at, general_lastup, prev_general_lastup, new_episodes) "

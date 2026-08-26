@@ -59,6 +59,36 @@
     {% endif %}
   </div>
   <p class="muted">{{ fan.note if fan else "" }} 最終掲載: {{ novel.general_lastup }} ／ ジャンル: {{ novel.genre }} ／ キーワード: {{ novel.keyword }}</p>
+
+  {% if launch and launch.launch_type != "データ不足" %}
+  <div class="kpi">
+    <div>誕生タイプ<b>{% if launch.launch_type == "爆発型" %}🔥 爆発型{% else %}🌱 地味スタート型{% endif %}</b>
+      <span class="muted">初日 {{ "{:,}".format(launch.day1_total_pv) }} → 3日目 {{ "{:,}".format(launch.day3_total_pv) }} PV（{{ launch.growth_ratio_d3_d1 }}倍）</span></div>
+    {% if launch.day7_total_pv is not none %}
+    <div>7日目PV<b>{{ "{:,}".format(launch.day7_total_pv) }}</b></div>
+    {% endif %}
+  </div>
+  <p class="muted">{{ launch.note }}</p>
+  {% endif %}
+
+  {% if gap %}
+  <div class="kpi">
+    <div>GP-PV乖離<b>{{ gap.gap_type }}</b>
+      {% if gap.gap_type == "読まれてるのに低GP（無言読者層）" %}
+      <span class="muted">直近日均 {{ "{:,}".format(gap.recent_daily_pv_avg) }} PV なのに GP {{ "{:,}".format(gap.global_point) }}</span>
+      {% else %}
+      <span class="muted">GP/PV比 {{ gap.gp_per_pv }}</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if one_hit %}
+  <div class="kpi">
+    <div>推移判定<b>{% if "一発屋" in one_hit.verdict %}💀 {% elif "持続型" in one_hit.verdict %}✓ {% elif "減衰" in one_hit.verdict %}📉 {% endif %}{{ one_hit.verdict }}</b>
+      <span class="muted">ピーク {{ one_hit.peak_day }}（{{ "{:,}".format(one_hit.peak_pv) }} PV/日）→ 最新 {{ one_hit.latest_day }}（{{ "{:,}".format(one_hit.latest_pv) }}） 減衰率 {{ "%.2f"|format(one_hit.decay_ratio * 100) }}%</span></div>
+  </div>
+  {% endif %}
   {% endif %}
 </div>
 

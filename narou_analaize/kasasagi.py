@@ -108,6 +108,47 @@ _DAY_ROW = re.compile(
 )
 
 
+@dataclass
+class HourlyAccess:
+    hour: int  # 0-23
+    pv: int = 0
+
+
+def parse_hourly(html: str) -> dict[str, list[HourlyAccess]]:
+    """topページから「本日」「昨日」の時間別PVを抽出する。
+
+    戻り値: {"YYYY-MM-DD": [HourlyAccess(hour=0..23), ...], ...}
+    """
+    out: dict[str, list[HourlyAccess]] = {}
+    # 「本日 YYYY/MM/DD(曜) のページビュー」をセクション境界に使う
+    text = _normalize(html)
+    section_re = re.compile(
+        r"(?:本日|昨日)\s+(\d{4})/(\d{2})/(\d{2})\([^)]+\) のページビュー"
+    )
+    matches = list(section_re.finditer(text))
+    for idx, m in enumerate(matches):
+        date = "-".join(m.groups())
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body = text[m.end() : body_end]
+        hours: dict[int, HourlyAccess] = {}
+        # 「0時 6,428 PV 31 5,112 1,285」形式（合計PV/APP/SP/PC）。ユニーク行は「人」単位
+        for h, val, unit in re.findall(r"(\d{1,2})時 ([\d,]+) (PV|人)", body):
+            hi = int(h)
+            if hi > 23:
+                continue
+            row = hours.setdefault(hi, HourlyAccess(hour=hi))
+            if unit == "PV":
+                row.pv = int(val.replace(",", ""))
+        out[date] = [hours[k] for k in sorted(hours)]
+    return out
+
+
+def fetch_hourly(ncode: str) -> dict[str, list[HourlyAccess]]:
+    """topページ（本日/昨日）の時間別PVを取得する。"""
+    html = _get(BASE.format(tab="top", ncode=ncode))
+    return parse_hourly(html)
+
+
 def parse_daily(html: str, year: int, month: int) -> list[DailyAccess]:
     """day ページから月内の日別行を抽出する。
 

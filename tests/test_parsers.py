@@ -126,8 +126,45 @@ class TestDbAndAnalytics:
         # 同じ general_lastup では記録されない
         assert not db.record_update_event(conn, "n0000aa", "2026-08-01 18:00:00", "2026-08-01 18:00:00", 0)
 
+    def test_save_hourly_stats(self, conn):
+        self._seed(conn)
+        data = {
+            "2026-08-26": [kasasagi.HourlyAccess(hour=0, pv=100), kasasagi.HourlyAccess(hour=1, pv=50)],
+            "2026-08-25": [kasasagi.HourlyAccess(hour=23, pv=80)],
+        }
+        n = db.save_hourly_stats(conn, "n0000AA", data)  # 大文字でも小文字化される
+        assert n == 3
+        rows = conn.execute(
+            "SELECT date, hour, pv FROM hourly_stats WHERE ncode='n0000aa' ORDER BY date, hour"
+        ).fetchall()
+        assert [(r["date"], r["hour"], r["pv"]) for r in rows] == [
+            ("2026-08-25", 23, 80),
+            ("2026-08-26", 0, 100),
+            ("2026-08-26", 1, 50),
+        ]
+
+    def test_parse_hourly(self):
+        html = (
+            "<html><body>"
+            "本日 2026/08/26(水) のページビュー"
+            " 合計 150 PV APP 10 PV SP 90 PV PC 50 PV"
+            " 日時 アクセス数 0時 100 PV 5 60 40 1時 50 PV 5 30 20"
+            " 23時 0 PV 0 0 0"
+            " 昨日 2026/08/25(火) のページビュー"
+            " 合計 80 PV 日時 アクセス数 0時 80 PV 4 48 32"
+            "</body></html>"
+        )
+        out = kasasagi.parse_hourly(html)
+        assert set(out.keys()) == {"2026-08-26", "2026-08-25"}
+        today = out["2026-08-26"]
+        assert [h.hour for h in today] == [0, 1, 23]
+        assert today[0].pv == 100
+        assert today[1].pv == 50
+        assert out["2026-08-25"][0].pv == 80
+
     def test_dropoff_curve(self, conn):
         self._seed(conn)
+
         snaps = [(i + 1, max(0, 1000 - i * 80), i) for i in range(10)]
         db.save_episode_snapshot(conn, "n0000aa", "2026-08-23", snaps)
         curve = analytics.analyze_dropoff(conn, "n0000aa")
@@ -176,6 +213,75 @@ class TestDbAndAnalytics:
         assert not db.add_to_registry(conn, "n0000bb")  # 正規化済みで重複
         assert db.list_registry(conn) == ["n0000bb"]
         assert db.remove_from_registry(conn, "N0000BB")
+
+
+    def test_launch_profile(self, conn):
+        # firstup=2026-08-01、day1=100 / day2=110 / day3=90 → 地味スタート型
+        self._seed(conn)
+        db.upsert_novel(conn, {"ncode": "n0000aa", "general_firstup": "2026-08-01 00:00:00"})
+        snaps = [
+            ("2026-08-01", [(1, 100, 10)]),
+            ("2026-08-02", [(1, 110, 11)]),
+            ("2026-08-03", [(1, 90, 9)]),
+            ("2026-08-07", [(1, 60, 6)]),
+        ]
+        for date, eps in snaps:
+            db.save_episode_snapshot(conn, "n0000aa", date, eps)
+
+        lp = analytics.analyze_launch_profile(conn, "n0000aa")
+        assert lp is not None
+        assert lp.day1_total_pv == 100
+        assert lp.day3_total_pv == 90
+        assert lp.day7_total_pv == 60
+        assert lp.growth_ratio_d3_d1 == 0.9
+        assert lp.launch_type == "地味スタート型"
+
+    def test_launch_profile_explosive(self, conn):
+        self._seed(conn)
+        db.upsert_novel(conn, {"ncode": "n0000aa", "general_firstup": "2026-08-01 00:00:00"})
+        snaps = [
+            ("2026-08-01", [(1, 50, 5)]),
+            ("2026-08-03", [(1, 5000, 500)]),  # 3日で100倍
+        ]
+        for date, eps in snaps:
+            db.save_episode_snapshot(conn, "n0000aa", date, eps)
+
+        lp = analytics.analyze_launch_profile(conn, "n0000aa")
+        assert lp.launch_type == "爆発型"
+        assert lp.growth_ratio_d3_d1 == 100.0
+
+    def test_gp_pv_gap(self, conn):
+        self._seed(conn)  # global_point=100
+        # 直近（今日から14日以内）の日次PVを高めに設定 → 「読まれてるのに低GP」
+        today = datetime.date.today()
+        dates = [(today - datetime.timedelta(days=i)).isoformat() for i in range(1, 4)]
+        for d in dates:
+            db.save_episode_snapshot(conn, "n0000aa", d, [(1, 20000, 200)])
+
+        gap = analytics.analyze_gp_pv_gap(conn, "n0000aa")
+        assert gap is not None
+        assert gap.recent_daily_pv_avg == 20000.0
+        assert gap.gap_type == "読まれてるのに低GP（無言読者層）"
+
+    def test_one_hit(self, conn):
+        self._seed(conn)
+        # ピーク500 → 最新20（4%）→ 一発屋。latest_pv>0なので「データ不足」ではない
+        snaps = [
+            ("2026-08-01", [(1, 100, 5)]),
+            ("2026-08-02", [(1, 500, 5)]),   # ピーク
+            ("2026-08-03", [(1, 100, 5)]),
+            ("2026-08-04", [(1, 20, 5)]),    # latest = 20/500 = 4%
+        ]
+        for date, eps in snaps:
+            db.save_episode_snapshot(conn, "n0000aa", date, eps)
+
+        oh = analytics.analyze_one_hit(conn, "n0000aa")
+        assert oh is not None
+        assert oh.peak_day == "2026-08-02"
+        assert oh.peak_pv == 500
+        assert oh.latest_day == "2026-08-04"
+        assert oh.decay_ratio == 0.04
+        assert "一発屋" in oh.verdict
 
 
 class TestBackfill:
